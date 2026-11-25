@@ -1,0 +1,23 @@
+{
+  "episodes": 4096,
+  "captures": 2818,
+  "capture_rate": 0.68798828125,
+  "static_collisions": 49,
+  "dynamic_collisions": 670,
+  "collision_rate": 0.175537109375,
+  "out_of_bounds": 11,
+  "physical_failures": 0,
+  "goals": 186,
+  "timeouts": 362,
+  "ongoing": 0,
+  "teacher": "none",
+  "perception": "mid360",
+  "dagger": false,
+  "teacher_eval": null,
+  "control": "learner mean action, no teacher in the action, safety shield on",
+  "eval_evader_level": "medium",
+  "checkpoint": "mappo_eval.pt",
+  "selection": "best confirmed",
+  "best_capture": 0.6845703125,
+  "matched": false
+}

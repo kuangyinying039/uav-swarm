@@ -587,7 +587,8 @@ def _evaluate_controller(env, forecaster, observe, evader_command, max_steps, pu
 
 
 def train(args):
-    from parallel.examples.radar5_guidance import PursuerGuidance, evader_command, shield_pursuer_command
+    from parallel.env.safety_types import SafetyLog
+    from parallel.examples.radar5_guidance import PursuerGuidance, apply_pursuer_safety, evader_command
     from parallel.training.aeg import AEGConfig, DiscreteAEG, LEVEL_SPEED, LayoutCurriculum, reset_with_curriculum
     from parallel.training.hetero import graph_observation
     from parallel.training.epn import FUTURE_STEPS, BatchEPN, radar_track
@@ -763,7 +764,7 @@ def train(args):
 
         def pursue_actor(_state, progress):
             mean, _std = actor(observe(_state, progress))
-            return shield_pursuer_command(env, pursuer_command(mean))
+            return apply_pursuer_safety(env, pursuer_command(mean)).executed
 
         def pursue_teacher(_state, _progress):
             return teacher.command(env)
@@ -828,6 +829,7 @@ def train(args):
             captures = 0
             static_hits = 0
             dynamic_hits = 0
+            safety_log = SafetyLog()
             finished_steps = 0
             if teacher is None:
                 beta, phase = 0.0, "rl"
@@ -879,14 +881,19 @@ def train(args):
                     preferred, executed = teacher.propose(env)
                 use_teacher = torch.rand(env.n, device=device) < beta if teacher is not None else torch.zeros(env.n, dtype=torch.bool, device=device)
                 learner_intent = pursuer_command(mean if phase != "rl" else raw)
-                learner_cmd = shield_pursuer_command(env, learner_intent)
+                learner = apply_pursuer_safety(env, learner_intent)
+                learner_cmd = learner.executed
                 env_steps += int(env.n)
                 command = torch.zeros(env.n, state.shape[1], action_dim, device=device)
                 command[:, 0] = evader_command(env)
                 if teacher is None:
                     command[:, 1:] = learner_cmd
+                    safety_log.add(learner)
                 else:
                     command[:, 1:] = torch.where(use_teacher.view(env.n, 1, 1), executed, learner_cmd)
+                    safety_log.add(learner, ~use_teacher)
+                    if teacher.last_result is not None:
+                        safety_log.add(teacher.last_result, use_teacher)
                 learner_buf.append((~use_teacher).detach())
                 if preferred is not None:
                     teacher_buf.append(preferred.detach())
@@ -1053,6 +1060,7 @@ def train(args):
                 "dataset": replay.size,
                 "env_steps": env_steps,
                 "rollbacks": rollbacks,
+                **safety_log.row(),
                 "static_collisions": static_hits,
                 "dynamic_collisions": dynamic_hits,
                 "collision_rate": (static_hits + dynamic_hits) / finished_steps if finished_steps else 0.0,
@@ -1072,7 +1080,11 @@ def train(args):
                 f"teacher={args.teacher} beta={beta:.2f} bc={bc_mse:.4f} rows={successes.kept} "
                 f"failure_rows={successes.failure_rows} ppo_kl={ppo_kl:.4f} ref_kl={ref_kl:.4f} "
                 f"aeg={row.get('aeg_level', evader_level)} "
-                f"collisions={static_hits}+{dynamic_hits} matched={int(matched)}"
+                f"collisions={static_hits}+{dynamic_hits} matched={int(matched)} "
+                f"safety_change={safety_log.row()['mean_action_change_m_s']:.3f} "
+                f"static_gap={safety_log.row()['min_static_clearance_m']} "
+                f"dynamic_gap={safety_log.row()['min_dynamic_clearance_m']} "
+                f"recovery={safety_log.recovery} unresolved={safety_log.unresolved}"
             )
             if (update + 1) % args.gate_interval == 0:
                 report = scored(8_000_000, env.n)

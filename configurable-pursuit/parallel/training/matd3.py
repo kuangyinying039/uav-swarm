@@ -250,7 +250,8 @@ def update_matd3(
 
 
 def train(args):
-    from parallel.examples.radar5_guidance import PursuerGuidance, evader_command, shield_pursuer_command
+    from parallel.env.safety_types import SafetyLog
+    from parallel.examples.radar5_guidance import PursuerGuidance, apply_pursuer_safety, evader_command
     from parallel.training.aeg import AEGConfig, DiscreteAEG, LEVEL_SPEED, LayoutCurriculum, reset_with_curriculum
     from parallel.training.hetero import graph_observation
     from parallel.training.epn import FUTURE_STEPS, BatchEPN, radar_track
@@ -265,7 +266,8 @@ def train(args):
     except (OSError, subprocess.CalledProcessError):
         revision = None
     manifest = {"revision": revision, "arguments": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
-                "bc_metric": "normalized_action_mse", "resume_kind": "partial" if args.resume else "fresh"}
+                "bc_metric": "normalized_action_mse",
+                "resume_kind": "from_bc" if getattr(args, "from_bc", None) else ("partial" if args.resume else "fresh")}
     (args.output / f"run_{time.time_ns()}.json").write_text(json.dumps(manifest, indent=2))
     device = env.device
     try:
@@ -345,7 +347,7 @@ def train(args):
             return features(current, progress, forecaster.observe(current, progress, *radar_track(env)))
 
         def pursue_actor(_state, progress):
-            return shield_pursuer_command(env, unit_to_command(actor(observe(_state, progress))))
+            return apply_pursuer_safety(env, unit_to_command(actor(observe(_state, progress)))).executed
 
         def pursue_teacher(_state, _progress):
             return teacher.command(env)
@@ -429,10 +431,34 @@ def train(args):
             env.evader_vertical.copy_(saved_v)
             return report
 
+        if getattr(args, "from_bc", None):
+            blob = torch.load(args.from_bc, map_location=device, weights_only=False)
+            incoming = blob["actor"]
+            owned = actor.state_dict()
+            loaded = {key: value for key, value in incoming.items() if key in owned}
+            missing = [key for key in owned if key not in loaded]
+            if missing:
+                raise RuntimeError(f"BC actor is missing MATD3 weights: {missing}")
+            actor.load_state_dict(loaded)
+            actor_target.load_state_dict(actor.state_dict())
+            if blob.get("epn") is not None:
+                forecaster.net.load_state_dict(blob["epn"])
+            anchor = copy.deepcopy(actor).eval()
+            for parameter in anchor.parameters():
+                parameter.requires_grad_(False)
+            rl_at_steps = 0
+            rl_ready = True
+            opening = scored(9_000_000, args.confirm_episodes)
+            init_capture = opening["capture_rate"]
+            best_capture = init_capture
+            best_snap = snapshot()
+            emit(f"[matd3] rl from bc={args.from_bc} init_capture={init_capture:.3f}")
+
         while still_training(env_steps, args.imitation_max_steps, args.rl_steps, teacher is not None, rl_at_steps):
             sequence_buf, pursuer_buf, evader_buf, episode_buf = [], [], [], []
             captures = 0
             finished_steps = 0
+            safety_log = SafetyLog()
             reward_sum = 0.0
             reward_count = 0
             if teacher is None:
@@ -486,13 +512,18 @@ def train(args):
                     if teacher is not None:
                         preferred, executed = teacher.propose(env)
                     use_teacher = torch.rand(env.n, device=device) < beta if teacher is not None else torch.zeros(env.n, dtype=torch.bool, device=device)
-                    learner_cmd = shield_pursuer_command(env, unit_to_command(unit))
+                    learner = apply_pursuer_safety(env, unit_to_command(unit))
+                    learner_cmd = learner.executed
                 command = torch.zeros(env.n, current.shape[1], action_dim, device=device)
                 command[:, 0] = evader_command(env)
                 if teacher is None:
                     command[:, 1:] = learner_cmd
+                    safety_log.add(learner)
                 else:
                     command[:, 1:] = torch.where(use_teacher.view(env.n, 1, 1), executed, learner_cmd)
+                    safety_log.add(learner, ~use_teacher)
+                    if teacher.last_result is not None:
+                        safety_log.add(teacher.last_result, use_teacher)
                 alive = (~env.disabled[:, 1:]).float()
                 team_reward, done, captured, _info, _outcome = hold_decision(env, command)
                 after = env.state()
@@ -633,6 +664,7 @@ def train(args):
                 "anchor_mse": anchor_mse,
                 "critic_loss": critic_loss,
                 "actor_loss": actor_loss,
+                **safety_log.row(),
                 "rollbacks": rollbacks,
                 "replay": replay.size,
                 "aeg": evader_level == "aeg",
@@ -650,7 +682,11 @@ def train(args):
                 f"critic={critic_loss if critic_loss is not None else 0:.3f} "
                 f"bc={bc_mse if bc_mse is not None else 0:.4f} successes={successes.kept} "
                 f"anchor={anchor_mse if anchor_mse is not None else 0:.4f} "
-                f"aeg={row.get('aeg_level', evader_level)} beta={beta:.2f} replay={replay.size} matched={int(matched)}"
+                f"aeg={row.get('aeg_level', evader_level)} beta={beta:.2f} replay={replay.size} matched={int(matched)} "
+                f"safety_change={safety_log.row()['mean_action_change_m_s']:.3f} "
+                f"static_gap={safety_log.row()['min_static_clearance_m']} "
+                f"dynamic_gap={safety_log.row()['min_dynamic_clearance_m']} "
+                f"recovery={safety_log.recovery} unresolved={safety_log.unresolved}"
             )
             if (update + 1) % args.gate_interval == 0:
                 report = scored(8_000_000, env.n)
@@ -745,6 +781,8 @@ def _behavior_clone(actor, optim, replay: Replay, batch_size: int, epochs: int) 
 
 
 def _evaluate(env, actor, forecaster, observe, evader_command, shield_pursuer_command, max_steps) -> torch.Tensor:
+    from parallel.examples.radar5_guidance import apply_pursuer_safety
+    del shield_pursuer_command
     device = env.device
     ids = torch.arange(env.n, device=device)
     forecaster.reset(ids)
@@ -760,7 +798,7 @@ def _evaluate(env, actor, forecaster, observe, evader_command, shield_pursuer_co
         with torch.no_grad():
             command = torch.zeros(env.n, current.shape[1], 4, device=device)
             command[:, 0] = evader_command(env)
-            command[:, 1:] = shield_pursuer_command(env, unit_to_command(actor(observe(current, progress))))
+            command[:, 1:] = apply_pursuer_safety(env, unit_to_command(actor(observe(current, progress)))).executed
             command[~pending] = 0
         _reward, done, got, _info, _outcome = hold_decision(env, command)
         captured |= got & pending
@@ -826,11 +864,18 @@ def main():
     parser.add_argument("--dagger-decay", type=int, default=24)
     parser.add_argument("--dagger-fit", type=float, default=0.35)
     parser.add_argument("--perception", choices=("truth", "mid360"), default="mid360")
+    parser.add_argument("--from-bc", type=Path, default=None,
+                        help="Load this behavior-cloning actor and EPN, then train RL with a frozen actor anchor")
     parser.add_argument("--resume", action="store_true", help="从输出目录里的 matd3.pt 继续")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--allow-partial-resume", action="store_true",
                         help="Explicitly accept resetting replay, optimizers and curriculum; pure RL only")
     args = parser.parse_args()
+    if args.from_bc is not None:
+        if args.teacher != "none" or args.resume:
+            parser.error("--from-bc starts RL from the saved actor and does not rerun BC or DAgger")
+        if not args.from_bc.is_file():
+            parser.error(f"--from-bc requires {args.from_bc}")
     if args.resume and (not args.allow_partial_resume or args.teacher != "none"):
         parser.error("Checkpoints do not support full continuation. For pure RL only, use --allow-partial-resume to explicitly accept a partial restart; teacher runs must start fresh.")
     if args.teacher != "none":

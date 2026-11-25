@@ -13,6 +13,7 @@ import torch
 from parallel.env.buildings import building_delta, building_repulsion
 from parallel.env.geometry import segment_clearance
 from parallel.env.mid360 import sensed_target
+from parallel.env.safety_types import SafetyResult, build_safety_result
 from parallel.env.radar5_contract import (
     BODY_CONTACT,
     BODY_RADIUS,
@@ -245,8 +246,53 @@ def _clear_peers(velocity, points, horizontal, vertical):
     return limited
 
 
-def shield_pursuer_command(env, command: torch.Tensor) -> torch.Tensor:
-    """学习器输出也过同一道安全投影，再交给机体。"""
+def pursuer_clearances(env, points: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """当前几何间隙，单位是米。返回每个环境的最小静态间隙和最小动态间隙。"""
+    alive = ~env.disabled[:, 1:]
+    xy = points[..., :2]
+    static = env.rules.static
+    if static.shape[1]:
+        delta = xy[:, :, None, :] - static[:, None, :, :2]
+        gap = torch.linalg.vector_norm(delta, dim=-1) - static[:, None, :, 2] - BODY_RADIUS
+        static_gap = gap.amin(-1)
+    else:
+        static_gap = torch.full(points.shape[:2], 1.0e3, device=points.device, dtype=points.dtype)
+    half_x = float(env.rules.cfg["boundary_half_extent_x"])
+    half_y = float(env.rules.cfg["boundary_half_extent_y"])
+    walls = torch.stack(
+        (
+            points[..., 0] + half_x - BODY_RADIUS,
+            half_x - BODY_RADIUS - points[..., 0],
+            points[..., 1] + half_y - BODY_RADIUS,
+            half_y - BODY_RADIUS - points[..., 1],
+            points[..., 2] - MIN_ALTITUDE,
+            MAX_ALTITUDE - points[..., 2],
+        ),
+        dim=-1,
+    ).amin(-1)
+    static_gap = torch.minimum(static_gap, walls)
+    centers = env.rules.bg
+    if centers.shape[1]:
+        radii = env.rules.radii[:, env.rules.layout.dynamic_objects]
+        delta = xy[:, :, None, :] - centers[:, None, :, :]
+        dynamic_gap = torch.linalg.vector_norm(delta, dim=-1) - radii[:, None, :] - BODY_RADIUS
+        dynamic_gap = dynamic_gap.amin(-1)
+    else:
+        dynamic_gap = torch.full(points.shape[:2], 1.0e3, device=points.device, dtype=points.dtype)
+    static_gap = static_gap.masked_fill(~alive, float("inf"))
+    dynamic_gap = dynamic_gap.masked_fill(~alive, float("inf"))
+    present = alive.any(-1)
+    min_static = torch.where(present, static_gap.amin(-1), torch.full(points.shape[:1], 1.0e3, device=points.device, dtype=points.dtype))
+    min_dynamic = torch.where(present, dynamic_gap.amin(-1), torch.full(points.shape[:1], 1.0e3, device=points.device, dtype=points.dtype))
+    return min_static, min_dynamic
+
+
+def apply_pursuer_safety(env, command: torch.Tensor) -> SafetyResult:
+    """训练、评估和 BC 共用的追捕机安全入口。
+
+    执行速度仍来自原来的 shield_velocity。这里只补上名义动作、修改量、
+    静态/动态最小间隙、恢复和 unresolved，不把投影结果改成另一套求解器。
+    """
     state = env.state()
     safe = shield_velocity(
         command[..., :3],
@@ -256,9 +302,18 @@ def shield_pursuer_command(env, command: torch.Tensor) -> torch.Tensor:
         horizontal=PURSUER_HORIZONTAL,
         vertical=PURSUER_VERTICAL,
     )
-    shielded = command.clone()
-    shielded[..., :3] = safe
-    return shielded
+    executed = command.clone()
+    executed[..., :3] = safe
+    min_static, min_dynamic = pursuer_clearances(env, state[:, 1:, :3])
+    recovery = torch.zeros(command.shape[0], dtype=torch.bool, device=command.device)
+    result = build_safety_result(command, executed, min_static, min_dynamic, recovery)
+    apply_pursuer_safety.last_result = result
+    return result
+
+
+def shield_pursuer_command(env, command: torch.Tensor) -> torch.Tensor:
+    """学习器输出也过同一道安全投影，再交给机体。"""
+    return apply_pursuer_safety(env, command).executed
 
 
 def pack_command(velocity: torch.Tensor, quat: torch.Tensor) -> torch.Tensor:
@@ -618,6 +673,7 @@ class PursuerGuidance:
             raise ValueError(method)
         self.method = method
         self.previous = torch.zeros(envs, 3, 3, device=device)
+        self.last_result = None
 
     def reset(self) -> None:
         self.previous.zero_()
@@ -630,8 +686,9 @@ class PursuerGuidance:
             raw = apf_velocity(env) if self.method == "apf" else frpn_velocity(env)
             velocity = keep_in_band(raw, points[..., 2], PURSUER_VERTICAL)
             preferred = pack_command(velocity, state[:, 1:, 3:7])
-            executed = shield_pursuer_command(env, preferred)
-            return preferred, executed
+            result = apply_pursuer_safety(env, preferred)
+            self.last_result = result
+            return preferred, result.executed
         if self.method == "orca":
             velocity = orca_guidance(env)
         elif self.method == "cbf":
@@ -639,8 +696,9 @@ class PursuerGuidance:
         else:
             velocity = mpc_guidance(env, self.previous)
         preferred = pack_command(velocity, state[:, 1:, 3:7])
-        executed = shield_pursuer_command(env, preferred)
-        return preferred, executed
+        result = apply_pursuer_safety(env, preferred)
+        self.last_result = result
+        return preferred, result.executed
 
     def command(self, env) -> torch.Tensor:
         return self.propose(env)[1]
