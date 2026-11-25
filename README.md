@@ -1,102 +1,114 @@
-# UAV Swarm — Radar5 Pursuit (Isaac PhysX → PX4)
+# 多无人机协同追逃（PEG）
 
-Multi-UAV 3-vs-1 quadrotor pursuit with shared dual-capture geometry, Isaac
-PhysX closed-loop training, and a PX4 / MAVROS offboard path for SITL and
-real flight.
+三维四旋翼 **3 追 1** 追逃实验代码。追捕机只用本机 MID-360 几何航迹（不用仿真目标真值），意图速度统一经过半空间刹车安全层后再交给 Lee 位置内环。现行主线在 `configurable-pursuit/`。
 
-## Read this first
+## 算法流程与原理
 
-| Document | Purpose |
-|----------|---------|
-| **[`CODE_EXPLAINED.md`](CODE_EXPLAINED.md)** | **中文详解**：场景设定、工程约束、问题与解决思路、算法原理 |
-| **[`docs/FINAL_ALL_ALGO_EVAL.md`](docs/FINAL_ALL_ALGO_EVAL.md)** | **2026-11-25 全算法终评**：协议、主表、分析 |
-| [`docs/PAPER_CODEX_PROMPT.md`](docs/PAPER_CODEX_PROMPT.md) | 交给 Codex 写论文的指令模板 |
-| **[`TECHNICAL_SPEC.md`](TECHNICAL_SPEC.md)** | Current configs, algorithm stack, and **hybrid vs physx_closed** result tables (anti-confusion) |
-| [`SIM2REAL.md`](SIM2REAL.md) | Action / obs / capture contract for PX4 |
-| [`results/final-all-algo-200/`](results/final-all-algo-200/) | Frozen 8×3×200 final eval (`summary.json`, `table.csv`) |
-| [`results/`](results/) | Frozen compact eval summaries (JSON) |
-| [`REAL_FLIGHT_CHECKLIST.md`](REAL_FLIGHT_CHECKLIST.md) | Real-flight ladder |
-
-**Do not mix** `isaac_dual_postlc` (hybrid baseline) capture rates with
-`isaac_dual_physx_closed` (formal pure-PhysX) or real-flight numbers.
-
-| Tag | Physics | Capture ball (`target_diameter`) | Role |
-|-----|---------|----------------------------------:|------|
-| `isaac_dual_postlc` | PhysX pursuers + **kinematic** evader | 0.5 | Historical baseline only |
-| `isaac_dual_physx_closed` | **4× PhysX** articulations | **0.75** | Formal sim table |
-
-## Scope
-
-| Layer | Role |
-|-------|------|
-| **Task** | Radar5 KF–CI tracks, dual-capture reward v5, HGAT-MATD3 / MAPPO+ |
-| **Physics** | `physx_closed`: 3 pursuers + 1 evader as PhysX articulations (Lee tracking) |
-| **Sensing (sim)** | Geometric MID-360 + LOS by default (`--no-native-lidar`); native LiDAR optional |
-| **Deploy** | 5 Hz world velocity + yaw-rate → MAVROS `setpoint_raw/local` (ENU↔NED) |
-
-This repository keeps **simulation, training, evaluation, docs, and real-flight
-deployment code**. Large checkpoints (`.pt`) stay under `$UAV_PROJECT_RUNS`.
-
-## Repository layout
-
-```
-CODE_EXPLAINED.md       # 中文：场景 / 约束 / 问题 / 思路 / 算法
-TECHNICAL_SPEC.md       # configs + methods + dual result tables
-SIM2REAL.md
-results/                # compact held-out capture summaries
-configs/pursuit_v2/     # dual difficulty ladder (+ *_physx_closed, optional *_d05)
-pursuit/                # algorithms, trainers, datasets
-pursuit_epn.py / pursuit_aeg.py   # 逃逸预测 + 离散课程
-pursuit_baselines_3d.py           # APF / FRPN / MPC / NMPC
-isaac_pursuit_backend.py
-train_isaac_pursuit.py / evaluate_isaac_pursuit.py
-collect_isaac_pursuit_data.py / pretrain_isaac_pursuit_actor.py
-queue_physx_closed_*.sh / run_physx_closed_{train,eval}.sh
-px4_offboard_bridge.py / residual_policy.py / capture_geometry.py
-real_flight_{obs,safety,node}.py
-scripts/                # closed-loop probes + extreme d=0.5 contrast
+```mermaid
+flowchart LR
+  ORCA[ORCA教师] --> BC[行为克隆]
+  BC --> RL[MAPPO或MATD3]
+  Obs[异构图观测与EPN] --> RL
+  AEG[AEG难度课程] --> RL
+  RL --> Intent[刹车前意图]
+  Intent --> Safety[半空间安全层]
+  Safety --> Lee[Lee内环]
 ```
 
-## Quick start
+1. **场景与控制**  
+   一场 1 架逃逸机对 3 架 Hummingbird。物理步长 0.02 s，高层每 0.2 s 输出一次世界系速度与偏航角速度。场地含 16 根静圆柱与 3 个运动圆盘；逃逸机由 `goal_avoid` 驱动并垂直躲避追捕机。捕获定义为任一存活追捕机与逃逸机三维机体接触。
+
+2. **观测**  
+   每架追捕机用自己的雷达航迹构图：本机、目标航迹、队友、最近障碍节点。队友位速共享；任务目标点不进图。EPN 用过去 10 步航迹预测逃逸机未来 5 步位置，写入目标节点；推理不读真值。
+
+3. **安全执行**  
+   网络输出的是刹车前意图。学员与教师共用同一刹车器，再发给内环。模仿标签与策略概率/价值都对齐「刹车前意图」，避免学成刹车器本身。
+
+4. **学习管线**  
+   - 用 ORCA 采集成功示范，行为克隆得到 BC 策略；  
+   - 冻结 BC 后分别用 MAPPO / MATD3 做 offline-to-online 强化学习；  
+   - 训练期 AEG 按近期捕获率在 medium / hard / severe 三档逃逸速度间调度。
+
+5. **评测**  
+   规则基线（APF / FRPN / ORCA / CBF / MPC）与学习策略共用同一场景、同一安全层、同一批种子，保证可比。
+
+## 仓库结构
+
+```text
+configurable-pursuit/     # PEG 并行环境、规则基线、BC / MAPPO / MATD3
+  parallel/env/           # 场景、MID-360、奖励、安全层
+  parallel/training/      # hetero / EPN / AEG / mappo / matd3
+  parallel/examples/      # BC 采集、终评、演示
+docs/FINAL_ALL_ALGO_EVAL.md
+results/final-all-algo-200/   # 冻结主表
+results/bc-orca-300/          # ORCA-BC 权重与报告
+results/mappo-bc-rl/          # MAPPO 终测摘要
+results/matd3-bc-rl/          # MATD3 终测摘要
+cooperative_search_env.py     # 协同搜索（TPM）模块，独立于 PEG 主线
+tpm_search_base_env.py
+pursuit_evasion_env.py        # 搜索后的二维追逃交接环境
+target_tracker.py
+```
+
+环境层细节见 [`configurable-pursuit/README.md`](configurable-pursuit/README.md)。评测协议与完整分析见 [`docs/FINAL_ALL_ALGO_EVAL.md`](docs/FINAL_ALL_ALGO_EVAL.md)。
+
+## 环境依赖
+
+- Linux + NVIDIA GPU  
+- Isaac Sim 4.1 + 对应 OmniDrones 源码  
+- 通过 `configurable-pursuit/activate.sh` 选择本机已安装的依赖；也可显式指定：
 
 ```bash
-# PhysX-closed collect → DAgger → MATD3-A6 + MAPPO+ → ladder eval
-bash queue_physx_closed_mpc_pipeline.sh
-
-# Offline real-flight stack smoke (no ROS)
-python real_flight_node.py --dry-run --duration 4 --track-xyz 0,0,2
-python -m unittest test_real_flight_stack.py test_px4_offboard_bridge.py
+export OMNIDRONES_ACTIVATE=/path/to/activate-omnidrones.sh
+export OMNIDRONES_SOURCE=/path/to/OmniDrones
 ```
 
-## Contracts
-
-- **Actions**: `(n_agents, 4)` in `[-1, 1]` → world \(v_x,v_y,v_z\), yaw rate @ **5 Hz**
-- **Capture**: ≥ `capture_required_uavs` (default 2) inside `capture_radius` — [`capture_geometry.py`](capture_geometry.py)
-- **Obs (real)**: odometry + fused tracks only; never simulator target GT
-
-## Headline numbers
-
-**Final PEG eval (2026-11-25, MID-360, 200 eps/level, shared seeds):** see [`docs/FINAL_ALL_ALGO_EVAL.md`](docs/FINAL_ALL_ALGO_EVAL.md).
-
-| method | medium | hard | severe |
-|--------|-------:|-----:|-------:|
-| MAPPO (BC→RL) | **0.795** | **0.830** | **0.805** |
-| APF | 0.665 | 0.780 | 0.785 |
-| ORCA | 0.675 | 0.655 | 0.605 |
-| MATD3 (BC→RL) | 0.565 | 0.680 | 0.420 |
-
-Historical dual tables (do not mix with the row above): see `TECHNICAL_SPEC.md`.
+## 快速使用
 
 ```bash
-# Reproduce the final 8-method × 3-level table
-cd configurable-pursuit && source ./activate.sh
+cd configurable-pursuit
+source ./activate.sh
+
+# 环境短程自检（不训练）
+python -m parallel.examples.run --mode check --num-envs 128 --steps 12 \
+  --output runtime/first-check
+
+# ORCA 行为克隆
+python -m parallel.examples.bc_orca \
+  --teacher orca --output ../results/bc-orca-300
+
+# 从 BC 热启动 MAPPO（示例）
+python -m parallel.training.mappo \
+  --teacher none --from-bc ../results/bc-orca-300/bc_orca.pt \
+  --num-envs 128 --rl-steps 5000000 --perception mid360 --scene full \
+  --output ../results/mappo-bc-rl
+
+# 复现 8 方法 × 3 难度终评主表
 python -u -m parallel.examples.final_all_algo_eval \
   --episodes 200 --env-width 100 --seed 4000000 \
+  --levels medium hard severe \
   --output ../results/final-all-algo-200
 ```
 
-## License / notes
+仓库已附带冻结的终评摘要与 ORCA-BC 权重。MAPPO / MATD3 的 `.pt` 体积较大，默认不纳入版本库；本地有权重时可直接跑终评脚本。
 
-Research code for the Radar5 pursuit experiments. Isaac Sim / OmniDrones
-runtime paths are environment-specific; adjust `ISAACSIM_PATH` and conda env
-in the `run_*.sh` / `queue_*.sh` scripts before launching.
+## 主结果（捕获率）
+
+协议：PEG full + MID-360 + `one_side` 出生 + 统一安全层；每方法每难度 200 局，`seed_start=4000000`。
+
+| method | medium | hard | severe |
+|--------|-------:|-----:|-------:|
+| APF | 0.665 | 0.780 | 0.785 |
+| FRPN | 0.280 | 0.250 | 0.280 |
+| ORCA | 0.675 | 0.655 | 0.605 |
+| CBF-QP | 0.655 | 0.555 | 0.665 |
+| MPC | 0.640 | 0.745 | 0.615 |
+| BC-ORCA | 0.585 | 0.670 | 0.425 |
+| MAPPO | **0.795** | **0.830** | **0.805** |
+| MATD3 | 0.565 | 0.680 | 0.420 |
+
+原始表：[`results/final-all-algo-200/`](results/final-all-algo-200/)。
+
+## 说明
+
+本仓库面向仿真实验复现与方法对照。结果建立在几何 MID-360 代理、脚本化逃逸机与全连接通信假设上，不能直接当作真机安全性结论。根目录协同搜索模块与 PEG 训练管线相互独立，使用时按各自入口即可。

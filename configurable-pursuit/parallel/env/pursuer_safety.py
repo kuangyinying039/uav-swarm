@@ -5,6 +5,7 @@ not a proof of invariance. Constraint residuals are explicit control failures.
 """
 import torch
 from parallel.env.geometry import segment_clearance
+from parallel.env.safety_types import build_safety_result
 
 
 def unit(x):
@@ -107,6 +108,22 @@ class SafetyController:
             escape_timeout=timed_out, escaping=escape, constraint_residual=residual,
             constraint_failure=residual > 1e-3)
         self.previous_offset = offset.clone()
+        min_static = clearance.amin(dim=-1).amin(dim=-1)
+        min_dynamic = torch.full(min_static.shape, 1.0e3, device=pos.device, dtype=pos.dtype)
+        recovery = escape.any(dim=-1)
+        unresolved_env = ((residual > 1e-3) | timed_out.any(dim=-1)).any(dim=-1)
+        self.last_result = build_safety_result(
+            nominal, v, min_static, min_dynamic, recovery, force_unresolved=unresolved_env,
+        )
+        self.metrics.update(
+            safety_nominal=nominal.detach(),
+            safety_executed=v.detach(),
+            safety_action_change=self.last_result.intervention_norm.detach(),
+            safety_min_static_clearance=self.last_result.min_static_clearance.detach(),
+            safety_min_dynamic_clearance=self.last_result.min_dynamic_clearance.detach(),
+            safety_recovery=self.last_result.in_recovery.detach(),
+            safety_unresolved=self.last_result.unresolved.detach(),
+        )
         return v
 
     def observe_transition(self, previous, current, static):

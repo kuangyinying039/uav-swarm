@@ -34,36 +34,39 @@ credentials*.json
 .nvidia-omniverse/
 outputs/
 *.log
+configurable-pursuit/runtime/
 
-# Checkpoints & datasets (keep out of git; live under runs/)
+# Checkpoints & datasets (keep published BC checkpoint)
 *.pt
 *.pth
 *.ckpt
-!configs/**/*.json
+!results/bc-orca-300/bc_orca.pt
 
 # Backups & local scratch
 *.bak
 *.bak_*
 *.py.bak*
-isaac_pursuit_backend.py.bak*
 
 # Generated / local-only assets
 .fonts/
 _ppt_assets/
 _replay_view/
+paper/
 paper_figures/
-scripts/__pycache__/
-
-# Ad-hoc analysis dumps (regenerate from eval JSON)
+docs/superpowers/
 postlc_hybrid_*.png
 postlc-hybrid-eval-analysis.canvas.tsx
 suite_manifest_*.json
+
+# Training / eval dump noise
+results/**/run_*.json
+results/**/train.log
+results/**/*.log
+results/**/history.json
+results/**/monitor-trends.png
+results/**/_env/
 
 # OS / temp
 *.tmp
 *.temp
 /tmp/
-
-# Temporary config swaps for contrast evals
-*.bak_d075
-*.bak_d*
