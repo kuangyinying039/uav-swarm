@@ -42,6 +42,9 @@ TIME_PENALTY = 0.0
 COLLISION_PENALTY = 8.0
 DISTANCE_COEF = 0.1
 DISTANCE_SCALE = 10.0
+# 论文式 (27) 的 c_f。PDF 只写 c_f > 0，未给数值。本工程把它当作软奖励，
+# 与 TEAM_WEIGHT 同量级，不改原有势差分、捕获奖金和碰撞惩罚。
+FORMATION_COEF = 0.1
 
 
 def physics_substeps(dt: float = PHYSICS_DT) -> int:
@@ -215,6 +218,66 @@ def dual_capture(state: torch.Tensor, active: torch.Tensor | None = None) -> tor
     return inside.sum(-1) >= CAPTURE_REQUIRED
 
 
+def range_capture(
+    state: torch.Tensor,
+    active: torch.Tensor | None = None,
+    contact: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """任意一架仍在飞行的追捕机三维中心距 < 1.0 m，且该步未机体接触。
+
+    接触仍由 task 的扫掠检测给出，这里只把它当作否决条件。
+    """
+    inside = pursuer_distance(state) < CAPTURE_RADIUS
+    if active is not None:
+        inside = inside & active
+    success = inside.any(-1)
+    if contact is not None:
+        success = success & ~contact
+    return success
+
+
+def pursuer_azimuth(state: torch.Tensor) -> torch.Tensor:
+    """逃逸机观测各追捕机的水平方位角 [N, P]，范围 (-π, π]。"""
+    offset = state[:, 1:, :2] - state[:, :1, :2]
+    return torch.atan2(offset[..., 1], offset[..., 0])
+
+
+def max_azimuth_gap(state: torch.Tensor, active: torch.Tensor | None = None) -> torch.Tensor:
+    """论文式 (26)：存活追捕机方位角升序后的最大圆心角 Δθ_max。
+
+    Δθ_max = max( max_k (θ_{k+1} - θ_k), 2π - (θ_{N_alive} - θ_1) )。
+    无存活或仅一架时为 2π，对应覆盖奖励为 0。
+    """
+    theta = pursuer_azimuth(state)
+    if active is None:
+        active = torch.ones_like(theta, dtype=torch.bool)
+    two_pi = 2.0 * math.pi
+    count = active.sum(-1)
+    ordered = theta.masked_fill(~active, math.inf).sort(dim=-1).values
+    n_pursuers = theta.shape[-1]
+    if n_pursuers == 0:
+        return torch.full((state.shape[0],), two_pi, device=state.device, dtype=state.dtype)
+    consec = ordered[:, 1:] - ordered[:, :-1]
+    later = torch.arange(1, n_pursuers, device=state.device)
+    valid = later.unsqueeze(0) < count.unsqueeze(-1)
+    max_consec = consec.masked_fill(~valid, 0.0).amax(-1)
+    last = ordered.gather(-1, (count - 1).clamp_min(0).unsqueeze(-1)).squeeze(-1)
+    wrap = two_pi - (last - ordered[:, 0])
+    wrap = torch.nan_to_num(wrap, nan=two_pi)
+    delta = torch.maximum(max_consec, wrap)
+    return torch.where(count == 0, torch.full_like(delta, two_pi), delta)
+
+
+def formation_reward(
+    state: torch.Tensor,
+    active: torch.Tensor | None = None,
+    coef: float = FORMATION_COEF,
+) -> torch.Tensor:
+    """论文式 (27)：r_form = c_f (1 - Δθ_max / 2π)，全体存活机共享。"""
+    delta = max_azimuth_gap(state, active).clamp(0.0, 2.0 * math.pi)
+    return coef * (1.0 - delta / (2.0 * math.pi))
+
+
 def min_peer_distance(state: torch.Tensor) -> torch.Tensor:
     """追捕机之间的最小三维距离。不足两架时为 +inf。"""
     pos = state[:, 1:, :3]
@@ -241,10 +304,11 @@ def decision_reward(
     dynamic_after: torch.Tensor | None = None,
     dynamic_radii: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """团队势的差分塑形，加上捕获奖金、碰撞惩罚和每步时间惩罚。
+    """团队势的差分塑形，加上捕获奖金、碰撞惩罚、每步时间惩罚和方位覆盖软奖励。
 
     塑形项是 TEAM_WEIGHT * (gamma * Φ' - Φ)。终局的势记为 0。
     超时不再另扣。碰撞仍扣 COLLISION_PENALTY。
+    方位覆盖按论文式 (26)(27) 加在决策末状态上，不改原有各项。
     """
     old = team_potential(before, active_before, static, dynamic_before, dynamic_radii)
     new = team_potential(after, active_after, static, dynamic_after, dynamic_radii)
@@ -259,4 +323,5 @@ def decision_reward(
     reward = reward - DISTANCE_COEF * (mean_distance / DISTANCE_SCALE)
     reward = reward + CAPTURE_BONUS * captured.float()
     reward = reward - COLLISION_PENALTY * collision.float()
+    reward = reward + formation_reward(after, active_after)
     return reward
