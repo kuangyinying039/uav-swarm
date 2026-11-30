@@ -2,10 +2,9 @@
 
 The plant accepts the Radar5 command (vx, vy, vz, yaw_rate). One policy
 decision is held for 0.2 s. The evader uses goal_avoid plus vertical evasion.
-Success is the first time any living pursuer has 3D center distance < 1.0 m
-on a physics step with no body contact. Body-contact detection is unchanged.
-The shared reward keeps the original team potential, capture bonus, collision
-penalty and time penalty, then adds the paper azimuth-coverage term.
+Capture is one living pursuer in 3D body contact. The shared reward keeps the
+original team potential, capture bonus, collision penalty and time penalty,
+then adds the paper azimuth-coverage term and a 2-5 s encirclement-hold bonus.
 
 Run from environments/configurable-pursuit after source ./activate.sh:
 
@@ -36,9 +35,10 @@ from parallel.env.radar5_contract import (
     PURSUER_VERTICAL,
     TIME_PENALTY,
     body_yaw,
+    advance_hold_time,
     decision_reward,
+    hold_condition,
     physics_substeps,
-    range_capture,
 )
 
 
@@ -436,6 +436,14 @@ def gae(reward, value, done, last_value, gamma=GAMMA, lam=0.95):
     return advantage, advantage + value
 
 
+def _encirclement_hold_seconds(env) -> torch.Tensor:
+    hold = getattr(env, "_encirclement_hold_seconds", None)
+    if hold is None or hold.shape[0] != env.n or hold.device != env.device:
+        hold = torch.zeros(env.n, device=env.device)
+        env._encirclement_hold_seconds = hold
+    return hold
+
+
 def hold_decision(env, command: torch.Tensor):
     """同一四维指令保持一个决策周期，并在周期末结算一次奖励。"""
     before = env.state()
@@ -448,32 +456,31 @@ def hold_decision(env, command: torch.Tensor):
     terminated = torch.zeros_like(captured)
     truncated = torch.zeros_like(captured)
     outcome = torch.zeros(env.n, dtype=torch.long, device=env.device)
+    hold_time = _encirclement_hold_seconds(env)
+    dt = float(env.rules.settings["simulation"]["dt"])
     live = command
     info = None
-    for _ in range(physics_substeps(float(env.rules.settings["simulation"]["dt"]))):
+    for _ in range(physics_substeps(dt)):
         live = live.masked_fill(env.disabled.unsqueeze(-1), 0)
         _, _, term, trunc, info = env.step(live)
-        already_done = terminated | truncated | captured
-        range_ok = range_capture(
+        captured |= info["captured"]
+        collision |= info["pursuer_obstacle"] | info["pursuer_peer"]
+        terminated |= term
+        truncated |= trunc
+        holding = hold_condition(
             info["state"],
             active=~env.disabled[:, 1:],
             contact=info["captured"],
         )
-        captured |= range_ok & ~already_done
-        collision |= info["pursuer_obstacle"] | info["pursuer_peer"]
-        terminated |= term
-        truncated |= trunc
+        hold_time = advance_hold_time(hold_time, holding, dt)
         stop = terminated | truncated | captured
         fresh = stop & (outcome == 0)
-        reported = info["outcome"].to(outcome.dtype)
-        reported = torch.where(range_ok & ~already_done, torch.ones_like(reported), reported)
-        outcome = torch.where(fresh, reported, outcome)
+        outcome = torch.where(fresh, info["outcome"].to(outcome.dtype), outcome)
         live = live.clone()
         live[stop] = 0
         if bool(stop.all()):
             break
     after = info["state"]
-    outcome = torch.where(captured & (outcome == 0), torch.ones_like(outcome), outcome)
     reward = decision_reward(
         before,
         after,
@@ -487,8 +494,10 @@ def hold_decision(env, command: torch.Tensor):
         dynamic_before=dynamic_before,
         dynamic_after=env.rules.bg,
         dynamic_radii=dynamic_radii,
+        hold_time=hold_time,
     )
     done = terminated | truncated | captured
+    env._encirclement_hold_seconds = torch.where(done, torch.zeros_like(hold_time), hold_time)
     return reward, done, captured, info, outcome
 
 

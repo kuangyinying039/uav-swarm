@@ -42,9 +42,14 @@ TIME_PENALTY = 0.0
 COLLISION_PENALTY = 8.0
 DISTANCE_COEF = 0.1
 DISTANCE_SCALE = 10.0
-# 论文式 (27) 的 c_f。PDF 只写 c_f > 0，未给数值。本工程把它当作软奖励，
-# 与 TEAM_WEIGHT 同量级，不改原有势差分、捕获奖金和碰撞惩罚。
-FORMATION_COEF = 0.1
+# 论文式 (27) 的 c_f。PDF 只写 c_f > 0；本工程取 [1, 3] 中的 2，作为软奖励。
+FORMATION_COEF_MIN = 1.0
+FORMATION_COEF_MAX = 3.0
+FORMATION_COEF = 2.0
+COVERAGE_HOLD_THRESHOLD = 0.5
+HOLD_MIN_S = 2.0
+HOLD_MAX_S = 5.0
+HOLD_COEF = 1.0
 
 
 def physics_substeps(dt: float = PHYSICS_DT) -> int:
@@ -268,14 +273,45 @@ def max_azimuth_gap(state: torch.Tensor, active: torch.Tensor | None = None) -> 
     return torch.where(count == 0, torch.full_like(delta, two_pi), delta)
 
 
+def coverage_score(state: torch.Tensor, active: torch.Tensor | None = None) -> torch.Tensor:
+    """方位覆盖 1 - Δθ_max / 2π，均匀三机为 2/3，对侧两机为 1/2。"""
+    delta = max_azimuth_gap(state, active).clamp(0.0, 2.0 * math.pi)
+    return 1.0 - delta / (2.0 * math.pi)
+
+
 def formation_reward(
     state: torch.Tensor,
     active: torch.Tensor | None = None,
     coef: float = FORMATION_COEF,
 ) -> torch.Tensor:
     """论文式 (27)：r_form = c_f (1 - Δθ_max / 2π)，全体存活机共享。"""
-    delta = max_azimuth_gap(state, active).clamp(0.0, 2.0 * math.pi)
-    return coef * (1.0 - delta / (2.0 * math.pi))
+    return coef * coverage_score(state, active)
+
+
+def hold_condition(
+    state: torch.Tensor,
+    active: torch.Tensor | None = None,
+    contact: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """覆盖 > 0.5 且任意一架三维中心距 < 1.0 m，且该步未机体接触。"""
+    covered = coverage_score(state, active) > COVERAGE_HOLD_THRESHOLD
+    return covered & range_capture(state, active, contact=contact)
+
+
+def advance_hold_time(hold_time: torch.Tensor, condition: torch.Tensor, dt: float) -> torch.Tensor:
+    """条件连续成立则累加秒数，一旦中断清零。"""
+    return torch.where(condition, hold_time + dt, torch.zeros_like(hold_time))
+
+
+def hold_reward(
+    hold_time: torch.Tensor,
+    coef: float = HOLD_COEF,
+    t_min: float = HOLD_MIN_S,
+    t_max: float = HOLD_MAX_S,
+) -> torch.Tensor:
+    """连续保持落在 [2, 5] 秒窗口内时给出软奖励，不改变接触终局。"""
+    inside = (hold_time >= t_min) & (hold_time <= t_max)
+    return coef * inside.to(dtype=hold_time.dtype)
 
 
 def min_peer_distance(state: torch.Tensor) -> torch.Tensor:
@@ -303,12 +339,14 @@ def decision_reward(
     dynamic_before: torch.Tensor | None = None,
     dynamic_after: torch.Tensor | None = None,
     dynamic_radii: torch.Tensor | None = None,
+    hold_time: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """团队势的差分塑形，加上捕获奖金、碰撞惩罚、每步时间惩罚和方位覆盖软奖励。
+    """团队势的差分塑形，加上捕获奖金、碰撞惩罚、每步时间惩罚和围捕软奖励。
 
     塑形项是 TEAM_WEIGHT * (gamma * Φ' - Φ)。终局的势记为 0。
     超时不再另扣。碰撞仍扣 COLLISION_PENALTY。
-    方位覆盖按论文式 (26)(27) 加在决策末状态上，不改原有各项。
+    方位覆盖按论文式 (26)(27) 加在决策末状态上；保持项在连续 2–5 s
+    覆盖 > 0.5 且距 < 1.0 m 未接触时再加，不改接触终局。
     """
     old = team_potential(before, active_before, static, dynamic_before, dynamic_radii)
     new = team_potential(after, active_after, static, dynamic_after, dynamic_radii)
@@ -324,4 +362,6 @@ def decision_reward(
     reward = reward + CAPTURE_BONUS * captured.float()
     reward = reward - COLLISION_PENALTY * collision.float()
     reward = reward + formation_reward(after, active_after)
+    if hold_time is not None:
+        reward = reward + hold_reward(hold_time)
     return reward

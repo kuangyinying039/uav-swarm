@@ -1,4 +1,4 @@
-"""论文 ICCA 2026 式 (26)(27) 的方位覆盖奖励，以及 1.0 m 非接触达标。"""
+"""论文 ICCA 2026 式 (26)(27) 的方位覆盖奖励，以及 2–5 s 围捕保持项。"""
 
 from __future__ import annotations
 
@@ -15,15 +15,25 @@ from parallel.env.radar5_contract import (
     CAPTURE_BONUS,
     CAPTURE_RADIUS,
     COLLISION_PENALTY,
+    COVERAGE_HOLD_THRESHOLD,
     DISTANCE_COEF,
     DISTANCE_SCALE,
     FORMATION_COEF,
+    FORMATION_COEF_MAX,
+    FORMATION_COEF_MIN,
     GAMMA,
+    HOLD_COEF,
+    HOLD_MAX_S,
+    HOLD_MIN_S,
     TEAM_WEIGHT,
     TIME_PENALTY,
+    advance_hold_time,
+    coverage_score,
     decision_reward,
     dual_capture,
     formation_reward,
+    hold_condition,
+    hold_reward,
     max_azimuth_gap,
     pursuer_azimuth,
     pursuer_distance,
@@ -66,7 +76,7 @@ class AzimuthCoverageTests(unittest.TestCase):
         delta = float(max_azimuth_gap(state)[0])
         reward = float(formation_reward(state)[0])
         self.assertGreater(delta, 2.0 * math.pi - 0.1)
-        self.assertLess(reward, 0.01)
+        self.assertLess(reward / FORMATION_COEF, 0.02)
 
     def test_inactive_pursuer_excluded_from_gap(self):
         radius = 4.0
@@ -169,6 +179,95 @@ class AzimuthCoverageTests(unittest.TestCase):
         self.assertFalse(bool(dual_capture(one)[0]))
         self.assertTrue(bool(dual_capture(two)[0]))
         self.assertTrue(bool(range_capture(one)[0]))
+
+    def test_formation_coef_is_in_requested_range(self):
+        self.assertGreaterEqual(FORMATION_COEF, FORMATION_COEF_MIN)
+        self.assertLessEqual(FORMATION_COEF, FORMATION_COEF_MAX)
+        self.assertGreaterEqual(FORMATION_COEF_MIN, 1.0)
+        self.assertLessEqual(FORMATION_COEF_MAX, 3.0)
+
+    def test_even_triangle_coverage_exceeds_hold_threshold(self):
+        radius = 0.8
+        pursuers = [
+            (radius, 0.0),
+            (radius * math.cos(2.0 * math.pi / 3.0), radius * math.sin(2.0 * math.pi / 3.0)),
+            (radius * math.cos(4.0 * math.pi / 3.0), radius * math.sin(4.0 * math.pi / 3.0)),
+        ]
+        close = _state_from_xy((0.0, 0.0), pursuers)
+        score = float(coverage_score(close)[0])
+        self.assertAlmostEqual(score, 2.0 / 3.0, places=5)
+        self.assertGreater(score, COVERAGE_HOLD_THRESHOLD)
+        self.assertTrue(bool(hold_condition(close)[0]))
+        self.assertFalse(bool(hold_condition(close, contact=torch.tensor([True]))[0]))
+
+    def test_hold_condition_needs_coverage_and_range(self):
+        far_even = _state_from_xy(
+            (0.0, 0.0),
+            [
+                (5.0, 0.0),
+                (5.0 * math.cos(2.0 * math.pi / 3.0), 5.0 * math.sin(2.0 * math.pi / 3.0)),
+                (5.0 * math.cos(4.0 * math.pi / 3.0), 5.0 * math.sin(4.0 * math.pi / 3.0)),
+            ],
+        )
+        close_cluster = _state_from_xy((0.0, 0.0), [(0.8, 0.0), (0.82, 0.02), (0.78, -0.02)])
+        self.assertGreater(float(coverage_score(far_even)[0]), COVERAGE_HOLD_THRESHOLD)
+        self.assertFalse(bool(range_capture(far_even)[0]))
+        self.assertFalse(bool(hold_condition(far_even)[0]))
+        self.assertTrue(bool(range_capture(close_cluster)[0]))
+        self.assertLessEqual(float(coverage_score(close_cluster)[0]), COVERAGE_HOLD_THRESHOLD)
+        self.assertFalse(bool(hold_condition(close_cluster)[0]))
+
+    def test_hold_time_resets_when_condition_breaks(self):
+        time = torch.tensor([1.8])
+        kept = advance_hold_time(time, torch.tensor([True]), 0.2)
+        broken = advance_hold_time(kept, torch.tensor([False]), 0.2)
+        self.assertAlmostEqual(float(kept[0]), 2.0, places=5)
+        self.assertAlmostEqual(float(broken[0]), 0.0, places=5)
+
+    def test_hold_reward_only_in_two_to_five_seconds(self):
+        samples = {
+            0.0: 0.0,
+            1.99: 0.0,
+            2.0: HOLD_COEF,
+            3.5: HOLD_COEF,
+            5.0: HOLD_COEF,
+            5.02: 0.0,
+        }
+        for seconds, expected in samples.items():
+            got = float(hold_reward(torch.tensor([seconds]))[0])
+            self.assertAlmostEqual(got, expected, places=5, msg=f"t={seconds}")
+        self.assertEqual(HOLD_MIN_S, 2.0)
+        self.assertEqual(HOLD_MAX_S, 5.0)
+
+    def test_decision_reward_adds_hold_term_inside_window(self):
+        radius = 0.8
+        pursuers = [
+            (radius, 0.0),
+            (radius * math.cos(2.0 * math.pi / 3.0), radius * math.sin(2.0 * math.pi / 3.0)),
+            (radius * math.cos(4.0 * math.pi / 3.0), radius * math.sin(4.0 * math.pi / 3.0)),
+        ]
+        state = _state_from_xy((0.0, 0.0), pursuers)
+        zeros = torch.zeros(1, dtype=torch.bool)
+        base = decision_reward(
+            state,
+            state,
+            captured=zeros,
+            truncated=zeros,
+            terminated=zeros,
+            collision=zeros,
+            hold_time=torch.tensor([1.0]),
+        )
+        held = decision_reward(
+            state,
+            state,
+            captured=zeros,
+            truncated=zeros,
+            terminated=zeros,
+            collision=zeros,
+            hold_time=torch.tensor([3.0]),
+        )
+        self.assertTrue(torch.allclose(held, base + HOLD_COEF, atol=1e-6))
+        self.assertTrue(torch.allclose(base, base - hold_reward(torch.tensor([1.0])), atol=1e-6))
 
 
 if __name__ == "__main__":
