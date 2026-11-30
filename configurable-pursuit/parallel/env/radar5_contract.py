@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+import os
 
 import torch
 
@@ -42,14 +43,17 @@ TIME_PENALTY = 0.0
 COLLISION_PENALTY = 8.0
 DISTANCE_COEF = 0.1
 DISTANCE_SCALE = 10.0
-# 论文式 (27) 的 c_f。PDF 只写 c_f > 0；本工程取 [1, 3] 中的 2，作为软奖励。
+# 论文式 (27) 的 c_f。PDF 只写 c_f > 0；0.1 已证明太弱，默认取 [1, 3] 中的 2。
+# 对照实验可用环境变量 FORMATION_COEF / HOLD_COEF 覆盖（基线两者都为 0）。
 FORMATION_COEF_MIN = 1.0
 FORMATION_COEF_MAX = 3.0
-FORMATION_COEF = 2.0
+FORMATION_COEF = float(os.environ.get("FORMATION_COEF", "2.0"))
 COVERAGE_HOLD_THRESHOLD = 0.5
 HOLD_MIN_S = 2.0
 HOLD_MAX_S = 5.0
-HOLD_COEF = 1.0
+HOLD_COEF = float(os.environ.get("HOLD_COEF", "1.0"))
+HOLD_MIN_STEPS = int(round(HOLD_MIN_S / DECISION_DT))
+HOLD_MAX_STEPS = int(round(HOLD_MAX_S / DECISION_DT))
 
 
 def physics_substeps(dt: float = PHYSICS_DT) -> int:
@@ -282,9 +286,11 @@ def coverage_score(state: torch.Tensor, active: torch.Tensor | None = None) -> t
 def formation_reward(
     state: torch.Tensor,
     active: torch.Tensor | None = None,
-    coef: float = FORMATION_COEF,
+    coef: float | None = None,
 ) -> torch.Tensor:
     """论文式 (27)：r_form = c_f (1 - Δθ_max / 2π)，全体存活机共享。"""
+    if coef is None:
+        coef = FORMATION_COEF
     return coef * coverage_score(state, active)
 
 
@@ -305,11 +311,16 @@ def advance_hold_time(hold_time: torch.Tensor, condition: torch.Tensor, dt: floa
 
 def hold_reward(
     hold_time: torch.Tensor,
-    coef: float = HOLD_COEF,
+    coef: float | None = None,
     t_min: float = HOLD_MIN_S,
     t_max: float = HOLD_MAX_S,
 ) -> torch.Tensor:
-    """连续保持落在 [2, 5] 秒窗口内时给出软奖励，不改变接触终局。"""
+    """连续保持落在 [2, 5] 秒（约 10–25 决策步）窗口内时给出持续奖。
+
+    不改变接触终局，也不改 dual_capture。覆盖中断或接触则 hold_time 清零。
+    """
+    if coef is None:
+        coef = HOLD_COEF
     inside = (hold_time >= t_min) & (hold_time <= t_max)
     return coef * inside.to(dtype=hold_time.dtype)
 
@@ -350,7 +361,8 @@ def decision_reward(
     """
     old = team_potential(before, active_before, static, dynamic_before, dynamic_radii)
     new = team_potential(after, active_after, static, dynamic_after, dynamic_radii)
-    terminal = captured | truncated | terminated
+    # 1.0 m 非接触成功只发奖金，不结束回合；势函数只在接触/碰撞/超时等终局清零。
+    terminal = truncated | terminated
     new = torch.where(terminal, torch.zeros_like(new), new)
     reward = TEAM_WEIGHT * (GAMMA * new - old) - TIME_PENALTY
     distance = pursuer_distance(before)

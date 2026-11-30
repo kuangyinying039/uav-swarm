@@ -151,7 +151,7 @@ class AzimuthCoverageTests(unittest.TestCase):
             state,
             captured=captured,
             truncated=other,
-            terminated=other,
+            terminated=captured,
             collision=collision,
         )
         old = team_potential(state)
@@ -159,6 +159,25 @@ class AzimuthCoverageTests(unittest.TestCase):
         expected = expected - DISTANCE_COEF * (pursuer_distance(state).mean(-1) / DISTANCE_SCALE)
         expected = expected + CAPTURE_BONUS + formation_reward(state) - COLLISION_PENALTY
         self.assertTrue(torch.allclose(reward, expected, atol=1e-6))
+
+    def test_range_success_does_not_zero_potential(self):
+        """1.0 m 非接触只发捕获奖金，回合继续，势函数不清零。"""
+        state = _state_from_xy((0.0, 0.0), [(0.8, 0.0), (0.0, 0.8), (-0.8, 0.0)])
+        zeros = torch.zeros(1, dtype=torch.bool)
+        captured = torch.tensor([True])
+        continued = decision_reward(
+            state,
+            state,
+            captured=captured,
+            truncated=zeros,
+            terminated=zeros,
+            collision=zeros,
+        )
+        old = team_potential(state)
+        expected = TEAM_WEIGHT * (GAMMA * old - old) - TIME_PENALTY
+        expected = expected - DISTANCE_COEF * (pursuer_distance(state).mean(-1) / DISTANCE_SCALE)
+        expected = expected + CAPTURE_BONUS + formation_reward(state)
+        self.assertTrue(torch.allclose(continued, expected, atol=1e-6))
 
     def test_range_capture_any_one_strictly_inside_without_contact(self):
         close = _state_from_xy((0.0, 0.0), [(0.99, 0.0), (4.0, 0.0), (0.0, 4.0)])
@@ -238,6 +257,11 @@ class AzimuthCoverageTests(unittest.TestCase):
             self.assertAlmostEqual(got, expected, places=5, msg=f"t={seconds}")
         self.assertEqual(HOLD_MIN_S, 2.0)
         self.assertEqual(HOLD_MAX_S, 5.0)
+        from parallel.env.radar5_contract import DECISION_DT, HOLD_MAX_STEPS, HOLD_MIN_STEPS
+        self.assertEqual(HOLD_MIN_STEPS, 10)
+        self.assertEqual(HOLD_MAX_STEPS, 25)
+        self.assertAlmostEqual(HOLD_MIN_STEPS * DECISION_DT, HOLD_MIN_S, places=5)
+        self.assertAlmostEqual(HOLD_MAX_STEPS * DECISION_DT, HOLD_MAX_S, places=5)
 
     def test_decision_reward_adds_hold_term_inside_window(self):
         radius = 0.8
