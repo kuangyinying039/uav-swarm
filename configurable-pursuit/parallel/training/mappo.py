@@ -2,9 +2,11 @@
 
 The plant accepts the Radar5 command (vx, vy, vz, yaw_rate). One policy
 decision is held for 0.2 s. The evader uses goal_avoid plus vertical evasion.
-Capture is one living pursuer in 3D body contact. The shared reward weights
-approach and cooperative enclosure more heavily than separation or obstacles,
-then adds the capture bonus, a collision penalty, and a per-step time penalty.
+Success is the first time any living pursuer has 3D center distance < 1.0 m
+on a physics step with no body contact. Body-contact detection is unchanged
+and still ends the episode. The shared reward keeps the original team
+potential, capture bonus, collision penalty and time penalty, then adds the
+paper azimuth-coverage term and a 2-5 s encirclement-hold bonus.
 
 Run from environments/configurable-pursuit after source ./activate.sh:
 
@@ -14,7 +16,9 @@ Run from environments/configurable-pursuit after source ./activate.sh:
 from __future__ import annotations
 
 import argparse
+import csv
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -27,16 +31,27 @@ from parallel.env.mid360 import sensed_target
 from parallel.env.radar5_contract import (
     BODY_CONTACT,
     BODY_RADIUS,
+    CAPTURE_RADIUS,
     COLLISION_PENALTY,
+    DECISION_DT,
+    FORMATION_COEF,
     GAMMA,
+    HOLD_COEF,
     MAX_YAW_RATE,
     PHYSICS_DT,
     PURSUER_HORIZONTAL,
     PURSUER_VERTICAL,
     TIME_PENALTY,
+    advance_hold_time,
     body_yaw,
+    coverage_score,
     decision_reward,
+    formation_reward,
+    hold_condition,
+    hold_reward,
     physics_substeps,
+    pursuer_distance,
+    range_capture,
 )
 
 
@@ -159,7 +174,7 @@ def _build_app(
         perception=None if perception == "truth" else perception,
         formation="one_side",
     )
-    return app, env
+    return app, attach_hold_buffers(env)
 
 
 def evader_world_velocity(env) -> torch.Tensor:
@@ -434,28 +449,107 @@ def gae(reward, value, done, last_value, gamma=GAMMA, lam=0.95):
     return advantage, advantage + value
 
 
+def _hold_buffers(env):
+    """跨决策保存围捕保持秒数、最长保持和 1.0 m 是否已成功。"""
+    n = env.n
+    device = env.device
+    hold = getattr(env, "_encirclement_hold_seconds", None)
+    if hold is None or hold.shape[0] != n or hold.device != device:
+        env._encirclement_hold_seconds = torch.zeros(n, device=device)
+        env._max_hold_seconds = torch.zeros(n, device=device)
+        env._ever_range_capture = torch.zeros(n, dtype=torch.bool, device=device)
+        env._range_bonus_given = torch.zeros(n, dtype=torch.bool, device=device)
+    return (
+        env._encirclement_hold_seconds,
+        env._max_hold_seconds,
+        env._ever_range_capture,
+        env._range_bonus_given,
+    )
+
+
+def _clear_hold_buffers(env, ids=None) -> None:
+    hold, max_hold, ever, bonus = _hold_buffers(env)
+    if ids is None:
+        hold.zero_()
+        max_hold.zero_()
+        ever.zero_()
+        bonus.zero_()
+        return
+    hold[ids] = 0
+    max_hold[ids] = 0
+    ever[ids] = False
+    bonus[ids] = False
+
+
+def attach_hold_buffers(env):
+    """在 env.reset 时清零保持计数，避免跨局串扰。"""
+    if getattr(env, "_hold_reset_wrapped", False):
+        _hold_buffers(env)
+        return env
+    _hold_buffers(env)
+    original = env.reset
+
+    def reset(ids=None, resample=True, seeds=None):
+        result = original(ids, resample=resample, seeds=seeds)
+        _clear_hold_buffers(env, ids)
+        return result
+
+    env.reset = reset
+    env._hold_reset_wrapped = True
+    return env
+
+
 def hold_decision(env, command: torch.Tensor):
-    """同一四维指令保持一个决策周期，并在周期末结算一次奖励。"""
+    """同一四维指令保持一个决策周期，并在周期末结算一次奖励。
+
+    1.0 m 非接触记为成功并发一次捕获奖金，但不停局。机体接触仍由
+    task.py 终局，回合随 terminated / truncated 结束。
+    """
     before = env.state()
     active_before = ~env.disabled[:, 1:]
     static = env.rules.static
     dynamic_before = env.rules.bg.clone()
     dynamic_radii = env.rules.radii[:, env.rules.layout.dynamic_objects]
-    captured = torch.zeros(env.n, dtype=torch.bool, device=env.device)
-    collision = torch.zeros_like(captured)
-    terminated = torch.zeros_like(captured)
-    truncated = torch.zeros_like(captured)
+    contact = torch.zeros(env.n, dtype=torch.bool, device=env.device)
+    collision = torch.zeros_like(contact)
+    terminated = torch.zeros_like(contact)
+    truncated = torch.zeros_like(contact)
+    contact_veto = torch.zeros_like(contact)
+    range_inside = torch.zeros_like(contact)
+    first_success = torch.zeros_like(contact)
     outcome = torch.zeros(env.n, dtype=torch.long, device=env.device)
+    hold_time, max_hold, ever_range, bonus_given = _hold_buffers(env)
+    dt = float(env.rules.settings["simulation"]["dt"])
     live = command
     info = None
-    for _ in range(physics_substeps(float(env.rules.settings["simulation"]["dt"]))):
+    for _ in range(physics_substeps(dt)):
         live = live.masked_fill(env.disabled.unsqueeze(-1), 0)
         _, _, term, trunc, info = env.step(live)
-        captured |= info["captured"]
+        already_done = terminated | truncated
+        active = ~env.disabled[:, 1:]
+        in_range = (pursuer_distance(info["state"]) < CAPTURE_RADIUS) & active
+        any_in_range = in_range.any(-1)
+        range_inside |= any_in_range & ~already_done
+        contact_veto |= any_in_range & info["captured"] & ~already_done
+        range_ok = range_capture(
+            info["state"],
+            active=active,
+            contact=info["captured"],
+        )
+        fresh_success = range_ok & ~already_done & ~ever_range
+        first_success |= fresh_success
+        ever_range |= range_ok & ~already_done
+        contact |= info["captured"]
         collision |= info["pursuer_obstacle"] | info["pursuer_peer"]
         terminated |= term
         truncated |= trunc
-        stop = terminated | truncated | captured
+        holding = hold_condition(
+            info["state"],
+            active=active,
+            contact=info["captured"],
+        ) & ~already_done
+        hold_time = advance_hold_time(hold_time, holding, dt)
+        stop = terminated | truncated
         fresh = stop & (outcome == 0)
         outcome = torch.where(fresh, info["outcome"].to(outcome.dtype), outcome)
         live = live.clone()
@@ -463,22 +557,42 @@ def hold_decision(env, command: torch.Tensor):
         if bool(stop.all()):
             break
     after = info["state"]
+    max_hold = torch.maximum(max_hold, hold_time)
+    bonus = first_success & ~bonus_given
+    bonus_given |= bonus
+    env._encirclement_hold_seconds = hold_time
+    env._max_hold_seconds = max_hold
+    env._ever_range_capture = ever_range
+    env._range_bonus_given = bonus_given
+    active_after = ~env.disabled[:, 1:]
+    coverage = coverage_score(after, active_after)
+    info["contact_veto"] = contact_veto
+    info["range_inside"] = range_inside
+    info["azimuth_coverage"] = coverage
+    info["formation_reward"] = formation_reward(after, active_after)
+    info["hold_time"] = hold_time
+    info["max_hold_time"] = max_hold
+    info["hold_reward"] = hold_reward(hold_time)
+    info["ever_range_capture"] = ever_range
+    info["body_contact"] = contact
     reward = decision_reward(
         before,
         after,
-        captured=captured,
+        captured=bonus,
         truncated=truncated,
         terminated=terminated,
         collision=collision,
         active_before=active_before,
-        active_after=~env.disabled[:, 1:],
+        active_after=active_after,
         static=static,
         dynamic_before=dynamic_before,
         dynamic_after=env.rules.bg,
         dynamic_radii=dynamic_radii,
+        hold_time=hold_time,
     )
-    done = terminated | truncated | captured
-    return reward, done, captured, info, outcome
+    done = terminated | truncated
+    env._encirclement_hold_seconds = torch.where(done, torch.zeros_like(hold_time), hold_time)
+    return reward, done, bonus, info, outcome
 
 
 def _apply_level(env, index: int, level: str) -> None:
@@ -518,18 +632,33 @@ def _evaluate_batches(env, forecaster, observe, evader_command, max_steps, pursu
     width = int(env.n)
     batches = max(1, (int(episodes) + width - 1) // width)
     combined = None
-    keys = ("episodes", "captures", "static_collisions", "dynamic_collisions", "out_of_bounds", "physical_failures", "goals", "timeouts", "ongoing")
+    keys = (
+        "episodes", "captures", "static_collisions", "dynamic_collisions",
+        "out_of_bounds", "physical_failures", "goals", "timeouts", "ongoing",
+        "contact_vetoes", "range_insides", "hold_ge_2s", "hold_ge_5s",
+    )
+    weighted = (
+        "mean_azimuth_coverage", "last_azimuth_coverage", "mean_formation_reward",
+        "mean_return", "mean_hold_seconds", "mean_max_hold_seconds", "mean_decisions",
+    )
     for batch in range(batches):
         seeds = list(range(seed_start + batch * width, seed_start + (batch + 1) * width))
         report = _evaluate_controller(env, forecaster, observe, evader_command, max_steps, pursue, seeds, run_args)
         if combined is None:
-            combined = report
+            combined = dict(report)
             continue
+        n_old = int(combined["episodes"])
+        n_new = int(report["episodes"])
         for key in keys:
             combined[key] += report[key]
+        for key in weighted:
+            combined[key] = (combined[key] * n_old + report[key] * n_new) / max(n_old + n_new, 1)
     total = max(int(combined["episodes"]), 1)
     combined["capture_rate"] = combined["captures"] / total
     combined["collision_rate"] = (combined["static_collisions"] + combined["dynamic_collisions"]) / total
+    combined["contact_veto_rate"] = combined["contact_vetoes"] / total
+    combined["formation_coef"] = FORMATION_COEF
+    combined["hold_coef"] = HOLD_COEF
     return combined
 
 
@@ -560,6 +689,9 @@ def _evaluate_controller(env, forecaster, observe, evader_command, max_steps, pu
             "arguments": {k: str(v) if isinstance(v, Path) else v for k, v in vars(run_args).items()},
             "bc_metric": "normalized_action_mse",
             "resume_kind": "from_bc" if getattr(run_args, "from_bc", None) else ("partial" if run_args.resume else "fresh"),
+            "success": "range_capture_1.0m_no_contact",
+            "formation_coef": FORMATION_COEF,
+            "hold_coef": HOLD_COEF,
         }
         (run_args.output / f"run_{time.time_ns()}.json").write_text(json.dumps(manifest, indent=2))
     device = env.device
@@ -569,6 +701,16 @@ def _evaluate_controller(env, forecaster, observe, evader_command, max_steps, pu
     decisions = max(int(max_steps) // physics_substeps(float(env.rules.settings["simulation"]["dt"])), 1)
     pending = torch.ones(env.n, dtype=torch.bool, device=device)
     outcomes = torch.zeros(env.n, dtype=torch.long, device=device)
+    contact_veto = torch.zeros(env.n, dtype=torch.bool, device=device)
+    range_inside = torch.zeros(env.n, dtype=torch.bool, device=device)
+    ever_range = torch.zeros(env.n, dtype=torch.bool, device=device)
+    cov_sum = torch.zeros(env.n, device=device)
+    form_sum = torch.zeros(env.n, device=device)
+    rew_sum = torch.zeros(env.n, device=device)
+    n_dec = torch.zeros(env.n, device=device)
+    last_cov = torch.zeros(env.n, device=device)
+    max_hold = torch.zeros(env.n, device=device)
+    last_hold = torch.zeros(env.n, device=device)
     for _ in range(decisions):
         if not bool(pending.any()):
             break
@@ -579,11 +721,63 @@ def _evaluate_controller(env, forecaster, observe, evader_command, max_steps, pu
             command[:, 0] = evader_command(env)
             command[:, 1:] = pursue(state, progress)
             command[~pending] = 0
-        _reward, done, _got, _info, outcome = hold_decision(env, command)
+        reward, done, _got, info, outcome = hold_decision(env, command)
+        live = pending.float()
+        contact_veto |= info["contact_veto"] & pending
+        range_inside |= info["range_inside"] & pending
+        ever_range |= info["ever_range_capture"] & pending
+        cov_sum = cov_sum + info["azimuth_coverage"].float() * live
+        form_sum = form_sum + info["formation_reward"].float() * live
+        rew_sum = rew_sum + reward.float() * live
+        n_dec = n_dec + live
+        last_cov = torch.where(pending, info["azimuth_coverage"].float(), last_cov)
+        max_hold = torch.maximum(max_hold, torch.where(pending, info["max_hold_time"].float(), max_hold))
+        last_hold = torch.where(pending, info["hold_time"].float(), last_hold)
         fresh = pending & done
         outcomes = torch.where(fresh, outcome, outcomes)
         pending &= ~done
-    return _outcome_report(outcomes)
+    report = _outcome_report(outcomes)
+    denom = n_dec.clamp_min(1.0)
+    mean_cov = cov_sum / denom
+    report["captures"] = int(ever_range.sum())
+    report["capture_rate"] = report["captures"] / max(int(outcomes.numel()), 1)
+    report["contact_vetoes"] = int(contact_veto.sum())
+    report["contact_veto_rate"] = report["contact_vetoes"] / max(int(outcomes.numel()), 1)
+    report["range_insides"] = int(range_inside.sum())
+    report["mean_azimuth_coverage"] = float(mean_cov.mean())
+    report["last_azimuth_coverage"] = float(last_cov.mean())
+    report["mean_formation_reward"] = float((form_sum / denom).mean())
+    report["mean_return"] = float(rew_sum.mean())
+    report["mean_hold_seconds"] = float(last_hold.mean())
+    report["mean_max_hold_seconds"] = float(max_hold.mean())
+    report["mean_decisions"] = float(n_dec.mean())
+    report["hold_ge_2s"] = int((max_hold >= 2.0).sum())
+    report["hold_ge_5s"] = int((max_hold >= 5.0).sum())
+    report["formation_coef"] = FORMATION_COEF
+    report["hold_coef"] = HOLD_COEF
+    if run_args is not None:
+        rows = []
+        for index in range(env.n):
+            rows.append({
+                "seed": int(seeds[index]),
+                "outcome": int(outcomes[index]),
+                "captured": int(bool(ever_range[index])),
+                "contact_veto": int(bool(contact_veto[index])),
+                "range_inside": int(bool(range_inside[index])),
+                "mean_azimuth_coverage": float(mean_cov[index]),
+                "last_azimuth_coverage": float(last_cov[index]),
+                "mean_formation_reward": float((form_sum / denom)[index]),
+                "return": float(rew_sum[index]),
+                "decisions": int(n_dec[index]),
+                "max_hold_seconds": float(max_hold[index]),
+                "last_hold_seconds": float(last_hold[index]),
+            })
+        path = run_args.output / f"eval_episodes_{int(seeds[0])}.csv"
+        with path.open("w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(rows)
+    return report
 
 
 def train(args):
@@ -829,6 +1023,12 @@ def train(args):
             captures = 0
             static_hits = 0
             dynamic_hits = 0
+            contact_vetoes = 0
+            range_insides = 0
+            coverage_sum = 0.0
+            form_sum = 0.0
+            hold_sum = 0.0
+            max_hold_sum = 0.0
             safety_log = SafetyLog()
             finished_steps = 0
             if teacher is None:
@@ -917,6 +1117,13 @@ def train(args):
                 evader_buf.append(state[:, 0, :3].detach())
                 episode_buf.append(episode_ids.clone())
                 captures += int(captured.sum())
+                contact_vetoes += int(info["contact_veto"].sum())
+                range_insides += int(info["range_inside"].sum())
+                coverage_sum += float(info["azimuth_coverage"].mean())
+                form_sum += float(info["formation_reward"].mean())
+                hold_sum += float(info["hold_time"].mean())
+                max_hold_sum += float(info["max_hold_time"].mean())
+                succeeded = info["ever_range_capture"]
                 finished = done.nonzero(as_tuple=False).flatten()
                 finished_steps += int(finished.numel())
                 if finished.numel():
@@ -926,7 +1133,7 @@ def train(args):
                     if preferred is not None:
                         successes.commit(
                             finished,
-                            captured,
+                            succeeded,
                             lambda index, rows: (val_replay if index % 8 == 0 else replay).add(*_stack_rows(rows)),
                         )
                     completed += int(finished.numel())
@@ -936,11 +1143,11 @@ def train(args):
                         teacher.previous[finished] = 0
                     if evader_level == "aeg":
                         for index in finished.tolist():
-                            aeg.observe(level_of[index], bool(captured[index].item()))
+                            aeg.observe(level_of[index], bool(succeeded[index].item()))
                             level_of[index] = aeg.next_level()
                             _apply_level(env, index, level_of[index])
                     next_seed = reset_with_curriculum(
-                        env, finished, episode_seed, next_seed, captured, outcome, layout
+                        env, finished, episode_seed, next_seed, succeeded, outcome, layout
                     )
             with torch.no_grad():
                 boot_state = env.state()
@@ -1045,6 +1252,14 @@ def train(args):
                 "captures": captures,
                 "capture_rate": captures / finished_steps if finished_steps else 0.0,
                 "mean_reward": float(reward.mean()),
+                "formation_coef": FORMATION_COEF,
+                "hold_coef": HOLD_COEF,
+                "contact_vetoes": contact_vetoes,
+                "range_insides": range_insides,
+                "mean_azimuth_coverage": coverage_sum / max(args.rollout_steps, 1),
+                "mean_formation_reward": form_sum / max(args.rollout_steps, 1),
+                "mean_hold_seconds": hold_sum / max(args.rollout_steps, 1),
+                "mean_max_hold_seconds": max_hold_sum / max(args.rollout_steps, 1),
                 "epn_mse": epn_mse,
                 "evader_level": evader_level,
                 "static_obstacles": static_count,
@@ -1076,6 +1291,8 @@ def train(args):
             emit(
                 f"[mappo] update={update} episodes={completed}/{args.episodes} "
                 f"phase={row['phase']} capture_rate={row['capture_rate']:.3f} reward={row['mean_reward']:.3f} "
+                f"coverage={row['mean_azimuth_coverage']:.3f} hold={row['mean_hold_seconds']:.2f}s "
+                f"coef={FORMATION_COEF:g}/{HOLD_COEF:g} "
                 f"epn_mse={epn_mse:.4f} level={evader_level} obstacles={static_count}+{dynamic_count} "
                 f"teacher={args.teacher} beta={beta:.2f} bc={bc_mse:.4f} rows={successes.kept} "
                 f"failure_rows={successes.failure_rows} ppo_kl={ppo_kl:.4f} ref_kl={ref_kl:.4f} "
@@ -1090,6 +1307,8 @@ def train(args):
                 report = scored(8_000_000, env.n)
                 emit(
                     f"[mappo] monitor capture={report['capture_rate']:.3f} "
+                    f"coverage={report.get('mean_azimuth_coverage', 0):.3f} "
+                    f"hold={report.get('mean_max_hold_seconds', 0):.2f}s "
                     f"episodes={report['episodes']} collisions={report['static_collisions']}+{report['dynamic_collisions']}"
                 )
                 dropped = phase == "rl" and init_capture is not None and report["capture_rate"] + 0.08 < init_capture
@@ -1143,14 +1362,19 @@ def train(args):
             "selection": "best confirmed" if best_snap is not None else "final",
             "best_capture": best_capture if best_capture >= 0 else None,
             "matched": matched,
+            "formation_coef": FORMATION_COEF,
+            "hold_coef": HOLD_COEF,
+            "success": "range_capture_1.0m_no_contact",
         }
         (args.output / "eval.json").write_text(json.dumps(evaluation, indent=2))
         teacher_rate = 0.0 if held_teacher is None else held_teacher["capture_rate"]
         emit(
             f"[mappo] eval capture_rate={evaluation['capture_rate']:.3f} "
             f"captures={evaluation['captures']}/{evaluation['episodes']} "
+            f"coverage={evaluation.get('mean_azimuth_coverage', 0):.3f} "
+            f"hold={evaluation.get('mean_max_hold_seconds', 0):.2f}s "
             f"collisions={evaluation['static_collisions']}+{evaluation['dynamic_collisions']} "
-            f"teacher={teacher_rate:.3f}"
+            f"teacher={teacher_rate:.3f} coef={FORMATION_COEF:g}/{HOLD_COEF:g}"
         )
     except BaseException:
         import traceback
@@ -1175,8 +1399,11 @@ def _payload(actor, critic, forecaster, history, evader_level, static_count, dyn
             "yaw_rate": MAX_YAW_RATE,
             "decision_dt": 0.2,
             "gamma": GAMMA,
-            "capture_radius": BODY_CONTACT,
+            "capture_radius": CAPTURE_RADIUS,
             "capture_required": 1,
+            "success": "range_capture_1.0m_no_contact",
+            "formation_coef": FORMATION_COEF,
+            "hold_coef": HOLD_COEF,
             "collision_penalty": COLLISION_PENALTY,
             "time_penalty": TIME_PENALTY,
             "epn": True,
@@ -1246,6 +1473,10 @@ def main():
     if args.resume and not (args.output / "mappo.pt").is_file():
         parser.error(f"--resume requires {args.output / 'mappo.pt'}")
     started = time.time()
+    print(
+        f"[mappo] FORMATION_COEF={FORMATION_COEF:g} HOLD_COEF={HOLD_COEF:g} output={args.output}",
+        flush=True,
+    )
     train(args)
     print(f"[mappo] elapsed={time.time() - started:.1f}s", flush=True)
 

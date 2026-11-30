@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+import os
 
 import torch
 
@@ -42,6 +43,17 @@ TIME_PENALTY = 0.0
 COLLISION_PENALTY = 8.0
 DISTANCE_COEF = 0.1
 DISTANCE_SCALE = 10.0
+# 论文式 (27) 的 c_f。PDF 只写 c_f > 0；0.1 已证明太弱，默认取 [1, 3] 中的 2。
+# 对照实验可用环境变量 FORMATION_COEF / HOLD_COEF 覆盖（基线两者都为 0）。
+FORMATION_COEF_MIN = 1.0
+FORMATION_COEF_MAX = 3.0
+FORMATION_COEF = float(os.environ.get("FORMATION_COEF", "2.0"))
+COVERAGE_HOLD_THRESHOLD = 0.5
+HOLD_MIN_S = 2.0
+HOLD_MAX_S = 5.0
+HOLD_COEF = float(os.environ.get("HOLD_COEF", "1.0"))
+HOLD_MIN_STEPS = int(round(HOLD_MIN_S / DECISION_DT))
+HOLD_MAX_STEPS = int(round(HOLD_MAX_S / DECISION_DT))
 
 
 def physics_substeps(dt: float = PHYSICS_DT) -> int:
@@ -215,6 +227,104 @@ def dual_capture(state: torch.Tensor, active: torch.Tensor | None = None) -> tor
     return inside.sum(-1) >= CAPTURE_REQUIRED
 
 
+def range_capture(
+    state: torch.Tensor,
+    active: torch.Tensor | None = None,
+    contact: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """任意一架仍在飞行的追捕机三维中心距 < 1.0 m，且该步未机体接触。
+
+    接触仍由 task 的扫掠检测给出，这里只把它当作否决条件。
+    """
+    inside = pursuer_distance(state) < CAPTURE_RADIUS
+    if active is not None:
+        inside = inside & active
+    success = inside.any(-1)
+    if contact is not None:
+        success = success & ~contact
+    return success
+
+
+def pursuer_azimuth(state: torch.Tensor) -> torch.Tensor:
+    """逃逸机观测各追捕机的水平方位角 [N, P]，范围 (-π, π]。"""
+    offset = state[:, 1:, :2] - state[:, :1, :2]
+    return torch.atan2(offset[..., 1], offset[..., 0])
+
+
+def max_azimuth_gap(state: torch.Tensor, active: torch.Tensor | None = None) -> torch.Tensor:
+    """论文式 (26)：存活追捕机方位角升序后的最大圆心角 Δθ_max。
+
+    Δθ_max = max( max_k (θ_{k+1} - θ_k), 2π - (θ_{N_alive} - θ_1) )。
+    无存活或仅一架时为 2π，对应覆盖奖励为 0。
+    """
+    theta = pursuer_azimuth(state)
+    if active is None:
+        active = torch.ones_like(theta, dtype=torch.bool)
+    two_pi = 2.0 * math.pi
+    count = active.sum(-1)
+    ordered = theta.masked_fill(~active, math.inf).sort(dim=-1).values
+    n_pursuers = theta.shape[-1]
+    if n_pursuers == 0:
+        return torch.full((state.shape[0],), two_pi, device=state.device, dtype=state.dtype)
+    consec = ordered[:, 1:] - ordered[:, :-1]
+    later = torch.arange(1, n_pursuers, device=state.device)
+    valid = later.unsqueeze(0) < count.unsqueeze(-1)
+    max_consec = consec.masked_fill(~valid, 0.0).amax(-1)
+    last = ordered.gather(-1, (count - 1).clamp_min(0).unsqueeze(-1)).squeeze(-1)
+    wrap = two_pi - (last - ordered[:, 0])
+    wrap = torch.nan_to_num(wrap, nan=two_pi)
+    delta = torch.maximum(max_consec, wrap)
+    return torch.where(count == 0, torch.full_like(delta, two_pi), delta)
+
+
+def coverage_score(state: torch.Tensor, active: torch.Tensor | None = None) -> torch.Tensor:
+    """方位覆盖 1 - Δθ_max / 2π，均匀三机为 2/3，对侧两机为 1/2。"""
+    delta = max_azimuth_gap(state, active).clamp(0.0, 2.0 * math.pi)
+    return 1.0 - delta / (2.0 * math.pi)
+
+
+def formation_reward(
+    state: torch.Tensor,
+    active: torch.Tensor | None = None,
+    coef: float | None = None,
+) -> torch.Tensor:
+    """论文式 (27)：r_form = c_f (1 - Δθ_max / 2π)，全体存活机共享。"""
+    if coef is None:
+        coef = FORMATION_COEF
+    return coef * coverage_score(state, active)
+
+
+def hold_condition(
+    state: torch.Tensor,
+    active: torch.Tensor | None = None,
+    contact: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """覆盖 > 0.5 且任意一架三维中心距 < 1.0 m，且该步未机体接触。"""
+    covered = coverage_score(state, active) > COVERAGE_HOLD_THRESHOLD
+    return covered & range_capture(state, active, contact=contact)
+
+
+def advance_hold_time(hold_time: torch.Tensor, condition: torch.Tensor, dt: float) -> torch.Tensor:
+    """条件连续成立则累加秒数，一旦中断清零。"""
+    return torch.where(condition, hold_time + dt, torch.zeros_like(hold_time))
+
+
+def hold_reward(
+    hold_time: torch.Tensor,
+    coef: float | None = None,
+    t_min: float = HOLD_MIN_S,
+    t_max: float = HOLD_MAX_S,
+) -> torch.Tensor:
+    """连续保持落在 [2, 5] 秒（约 10–25 决策步）窗口内时给出持续奖。
+
+    不改变接触终局，也不改 dual_capture。覆盖中断或接触则 hold_time 清零。
+    """
+    if coef is None:
+        coef = HOLD_COEF
+    inside = (hold_time >= t_min) & (hold_time <= t_max)
+    return coef * inside.to(dtype=hold_time.dtype)
+
+
 def min_peer_distance(state: torch.Tensor) -> torch.Tensor:
     """追捕机之间的最小三维距离。不足两架时为 +inf。"""
     pos = state[:, 1:, :3]
@@ -240,15 +350,19 @@ def decision_reward(
     dynamic_before: torch.Tensor | None = None,
     dynamic_after: torch.Tensor | None = None,
     dynamic_radii: torch.Tensor | None = None,
+    hold_time: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """团队势的差分塑形，加上捕获奖金、碰撞惩罚和每步时间惩罚。
+    """团队势的差分塑形，加上捕获奖金、碰撞惩罚、每步时间惩罚和围捕软奖励。
 
     塑形项是 TEAM_WEIGHT * (gamma * Φ' - Φ)。终局的势记为 0。
     超时不再另扣。碰撞仍扣 COLLISION_PENALTY。
+    方位覆盖按论文式 (26)(27) 加在决策末状态上；保持项在连续 2–5 s
+    覆盖 > 0.5 且距 < 1.0 m 未接触时再加，不改接触终局。
     """
     old = team_potential(before, active_before, static, dynamic_before, dynamic_radii)
     new = team_potential(after, active_after, static, dynamic_after, dynamic_radii)
-    terminal = captured | truncated | terminated
+    # 1.0 m 非接触成功只发奖金，不结束回合；势函数只在接触/碰撞/超时等终局清零。
+    terminal = truncated | terminated
     new = torch.where(terminal, torch.zeros_like(new), new)
     reward = TEAM_WEIGHT * (GAMMA * new - old) - TIME_PENALTY
     distance = pursuer_distance(before)
@@ -259,4 +373,7 @@ def decision_reward(
     reward = reward - DISTANCE_COEF * (mean_distance / DISTANCE_SCALE)
     reward = reward + CAPTURE_BONUS * captured.float()
     reward = reward - COLLISION_PENALTY * collision.float()
+    reward = reward + formation_reward(after, active_after)
+    if hold_time is not None:
+        reward = reward + hold_reward(hold_time)
     return reward
