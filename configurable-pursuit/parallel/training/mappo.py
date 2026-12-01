@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -22,6 +23,46 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 from torch.distributions import Normal
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Write then replace so a power cut mid-write cannot leave a half file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    try:
+        fd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _atomic_torch_save(obj, path: Path) -> None:
+    path = Path(path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    torch.save(obj, tmp)
+    with tmp.open("rb") as handle:
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    try:
+        fd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    _atomic_write_bytes(path, text.encode("utf-8"))
 
 from parallel.env.mid360 import sensed_target
 from parallel.env.radar5_contract import (
@@ -389,11 +430,32 @@ class CommandReplay:
         )
 
 
+class FlatEncoder(nn.Module):
+    """与异构图同宽的扁平 MLP，用作去掉实体注意力的消融对照。"""
+
+    def __init__(self, obs_dim: int, hidden: int = 128):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(obs_dim, hidden),
+            nn.ReLU(),
+            nn.Linear(hidden, hidden),
+            nn.ReLU(),
+            nn.Linear(hidden, hidden),
+        )
+
+    def forward(self, obs: torch.Tensor) -> torch.Tensor:
+        return self.net(obs)
+
+
 class Actor(nn.Module):
-    def __init__(self, obs_dim: int, action_dim: int):
+    def __init__(self, obs_dim: int, action_dim: int, encoder: str = "hetero"):
         super().__init__()
         from parallel.training.hetero import HeteroEncoder
-        self.encoder = HeteroEncoder(obs_dim)
+
+        if encoder not in ("hetero", "flat"):
+            raise ValueError(f"encoder must be hetero or flat, got {encoder}")
+        self.encoder_kind = encoder
+        self.encoder = HeteroEncoder(obs_dim) if encoder == "hetero" else FlatEncoder(obs_dim)
         self.head = nn.Linear(128, action_dim)
         self.log_std = nn.Parameter(torch.full((action_dim,), -0.5))
 
@@ -609,8 +671,14 @@ def train(args):
             raise RuntimeError(f"Radar5 expects 3 pursuers, found {n_pursuers}")
         static_count = int(env.rules.static.shape[1])
         dynamic_count = int(env.rules.bg.shape[1])
+        use_epn = not bool(getattr(args, "no_epn", False))
+        use_aeg = not bool(getattr(args, "no_aeg", False))
+        use_hetero = not bool(getattr(args, "no_hetero", False))
+        use_safety = not bool(getattr(args, "no_safety", False))
+        encoder_kind = "hetero" if use_hetero else "flat"
         if args.scene == "simple":
             evader_level = "medium"
+            use_aeg = False
             horizontal, vertical = LEVEL_SPEED[evader_level]
             env.evader_horizontal = torch.full((env.n,), horizontal, device=device)
             env.evader_vertical = torch.full((env.n,), vertical, device=device)
@@ -619,14 +687,21 @@ def train(args):
         else:
             if (static_count, dynamic_count) != (16, 3):
                 raise RuntimeError(f"Expected the PEG scene, found {static_count} static and {dynamic_count} dynamic")
-            evader_level = "aeg"
-            aeg = DiscreteAEG(AEGConfig(cold_start_level="medium"))
-            aeg.set_seed(args.seed)
-            level_of = [aeg.cfg.cold_start_level] * env.n
-            env.evader_horizontal = torch.empty(env.n, device=device)
-            env.evader_vertical = torch.empty(env.n, device=device)
-            for index, level in enumerate(level_of):
-                _apply_level(env, index, level)
+            if use_aeg:
+                evader_level = "aeg"
+                aeg = DiscreteAEG(AEGConfig(cold_start_level="medium"))
+                aeg.set_seed(args.seed)
+                level_of = [aeg.cfg.cold_start_level] * env.n
+                env.evader_horizontal = torch.empty(env.n, device=device)
+                env.evader_vertical = torch.empty(env.n, device=device)
+                for index, level in enumerate(level_of):
+                    _apply_level(env, index, level)
+            else:
+                evader_level = "medium"
+                level_of = ["medium"] * env.n
+                horizontal, vertical = LEVEL_SPEED[evader_level]
+                env.evader_horizontal = torch.full((env.n,), horizontal, device=device)
+                env.evader_vertical = torch.full((env.n,), vertical, device=device)
         teacher = None if args.teacher == "none" else PursuerGuidance(args.teacher, env.n, device)
         forecaster = BatchEPN(env.n, n_pursuers, device)
         max_steps = int(env.rules.settings["task"]["max_episode_steps"])
@@ -638,7 +713,7 @@ def train(args):
         obs_dim = graph_observation(state, env, torch.zeros(env.n, n_pursuers, 15, device=device)).shape[-1]
         critic_dim = n_pursuers * obs_dim
         action_dim = 4
-        actor = Actor(obs_dim, action_dim).to(device)
+        actor = Actor(obs_dim, action_dim, encoder=encoder_kind).to(device)
         if teacher is not None:
             actor.log_std.data.fill_(-2.5)
         reference = None
@@ -666,53 +741,132 @@ def train(args):
             with (args.output / "train.log").open("a") as handle:
                 handle.write(message + "\n")
 
+        emit(
+            f"[mappo] ablation encoder={encoder_kind} epn={int(use_epn)} "
+            f"aeg={int(use_aeg)} safety={int(use_safety)} from_bc={getattr(args, 'from_bc', None)}"
+        )
+
         def persist(tag: str = "checkpoint") -> None:
-            torch.save(
-                _payload(
-                    actor,
-                    critic,
-                    forecaster,
-                    history,
-                    evader_level,
-                    static_count,
-                    dynamic_count,
-                    args.teacher,
-                    args.scene,
-                    evader_level == "aeg",
-                ),
-                args.output / "mappo.pt",
+            payload = _payload(
+                actor,
+                critic,
+                forecaster,
+                history,
+                evader_level,
+                static_count,
+                dynamic_count,
+                args.teacher,
+                args.scene,
+                use_aeg=use_aeg,
+                use_epn=use_epn,
+                use_safety=use_safety,
+                encoder=encoder_kind,
             )
-            (args.output / "history.json").write_text(json.dumps(history, indent=2))
+            payload["reference"] = None if reference is None else {
+                key: value.detach().cpu().clone() for key, value in reference.state_dict().items()
+            }
+            payload["rl_meta"] = {
+                "rl_at_steps": rl_at_steps,
+                "rl_ready": bool(rl_ready),
+                "init_capture": init_capture,
+                "best_capture": best_capture,
+                "env_steps": int(env_steps),
+                "update": int(update),
+                "episodes": int(completed),
+            }
+            _atomic_torch_save(payload, args.output / "mappo.pt")
+            _atomic_write_text(args.output / "history.json", json.dumps(history, indent=2))
             emit(f"[mappo] {tag} steps={env_steps} update={update} episodes={completed}")
 
+        # Placeholders filled by --from-bc / --resume before the training loop.
+        dagger_origin = None
+        rl_at_steps = None
+        extend_note = False
+        bc_trace: list[float] = []
+        stalled = False
+        last_bc = 1.0e9
+        info = None
+        rl_ready = False
+        init_capture = None
+        reference = None
+        low_streak = 0
+        best_monitor = -1.0
+
         if bool(getattr(args, "resume", False)):
+            import copy
+
             ckpt_path = args.output / "mappo.pt"
+            mirror_path = args.output / "mappo.pt.mirror"
+            if not ckpt_path.is_file() and mirror_path.is_file():
+                emit(f"[mappo] restoring primary from mirror {mirror_path}")
+                os.replace(mirror_path, ckpt_path)
             if not ckpt_path.is_file():
                 raise FileNotFoundError(f"--resume needs {ckpt_path}")
-            payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+            try:
+                payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+            except Exception as exc:
+                if not mirror_path.is_file():
+                    raise
+                emit(f"[mappo] primary checkpoint unreadable ({exc}); using mirror")
+                payload = torch.load(mirror_path, map_location="cpu", weights_only=False)
+                _atomic_torch_save(payload, ckpt_path)
             actor.load_state_dict(payload["actor"])
             critic.load_state_dict(payload["critic"])
             if payload.get("epn") is not None:
                 forecaster.net.load_state_dict(payload["epn"])
             history = list(payload.get("history") or [])
-            if history:
-                env_steps = int(history[-1].get("env_steps") or 0)
-                update = int(history[-1].get("update") or -1) + 1
-                completed = int(history[-1].get("episodes") or 0)
+            meta = payload.get("rl_meta") or {}
+            last = history[-1] if history else {}
+            env_steps = int(meta.get("env_steps") or last.get("env_steps") or 0)
+            update = int(meta.get("update") if meta.get("update") is not None else last.get("update") or -1) + 1
+            completed = int(meta.get("episodes") or last.get("episodes") or 0)
+            if meta.get("rl_at_steps") is not None:
+                rl_at_steps = int(meta["rl_at_steps"])
+            rl_ready = bool(meta.get("rl_ready", teacher is None))
+            if meta.get("init_capture") is not None:
+                init_capture = float(meta["init_capture"])
+                best_capture = float(meta.get("best_capture", init_capture))
+            if payload.get("reference") is not None:
+                reference = copy.deepcopy(actor).eval()
+                reference.load_state_dict(payload["reference"])
+                for parameter in reference.parameters():
+                    parameter.requires_grad_(False)
             emit(f"[mappo] resume from {ckpt_path} steps={env_steps} update={update} episodes={completed}")
 
         import signal
 
-        def _stop_and_save(signum, _frame):
-            emit(f"[mappo] caught signal={signum}; saving before exit")
-            persist("signal-save")
-            raise SystemExit(0)
+        # Defer stop to the end of an update so PhysX/Isaac is not interrupted
+        # mid-step (that path previously surfaced as abrupt SIGTERM/143 exits).
+        stop_requested = False
+        stop_signum = 0
 
-        signal.signal(signal.SIGTERM, _stop_and_save)
-        signal.signal(signal.SIGINT, _stop_and_save)
+        def _request_stop(signum, _frame):
+            nonlocal stop_requested, stop_signum
+            stop_requested = True
+            stop_signum = int(signum)
+            emit(f"[mappo] caught signal={signum}; will checkpoint after this update")
+
+        signal.signal(signal.SIGTERM, _request_stop)
+        signal.signal(signal.SIGINT, _request_stop)
 
         def observe(state, progress):
-            return graph_observation(state, env, forecaster.observe(state, progress, *radar_track(env)))
+            if use_epn:
+                forecast = forecaster.observe(state, progress, *radar_track(env))
+            else:
+                forecast = torch.zeros(env.n, n_pursuers, FUTURE_STEPS * 3, device=device)
+            return graph_observation(state, env, forecast)
+
+        def filter_intent(intent: torch.Tensor):
+            if use_safety:
+                return apply_pursuer_safety(env, intent)
+            from parallel.examples.radar5_guidance import pursuer_clearances
+            from parallel.env.safety_types import build_safety_result
+
+            min_static, min_dynamic = pursuer_clearances(env, env.state()[:, 1:, :3])
+            recovery = torch.zeros(intent.shape[0], dtype=torch.bool, device=intent.device)
+            result = build_safety_result(intent, intent, min_static, min_dynamic, recovery)
+            apply_pursuer_safety.last_result = result
+            return result
 
         replay = CommandReplay(524_288, n_pursuers, obs_dim, action_dim, device)
         val_replay = CommandReplay(65_536, n_pursuers, obs_dim, action_dim, device)
@@ -764,7 +918,7 @@ def train(args):
 
         def pursue_actor(_state, progress):
             mean, _std = actor(observe(_state, progress))
-            return apply_pursuer_safety(env, pursuer_command(mean)).executed
+            return filter_intent(pursuer_command(mean)).executed
 
         def pursue_teacher(_state, _progress):
             return teacher.command(env)
@@ -789,23 +943,20 @@ def train(args):
             env.evader_vertical.copy_(saved_v)
             return actor_report
 
-        dagger_origin = None
-        rl_at_steps = None
-        extend_note = False
-        bc_trace: list[float] = []
-        stalled = False
-        last_bc = 1.0e9
-        info = None
-        rl_ready = False
-        init_capture = None
-        reference = None
-        low_streak = 0
-        best_monitor = -1.0
-        if getattr(args, "from_bc", None):
+        if getattr(args, "from_bc", None) and not bool(getattr(args, "resume", False)):
             import copy
             blob = torch.load(args.from_bc, map_location=device, weights_only=False)
-            actor.load_state_dict(blob["actor"])
-            if blob.get("epn") is not None:
+            incoming = blob["actor"]
+            owned = actor.state_dict()
+            if set(incoming.keys()) != set(owned.keys()) or any(
+                incoming[key].shape != owned[key].shape for key in owned if key in incoming
+            ):
+                raise RuntimeError(
+                    f"--from-bc actor does not match encoder={encoder_kind}; "
+                    "train a matching BC checkpoint first (flat BC for --no-hetero)"
+                )
+            actor.load_state_dict(incoming)
+            if blob.get("epn") is not None and use_epn:
                 forecaster.net.load_state_dict(blob["epn"])
             actor.log_std.data.fill_(-2.2)
             reference = copy.deepcopy(actor).eval()
@@ -821,6 +972,21 @@ def train(args):
                 f"[mappo] rl from bc={args.from_bc} init_capture={init_capture:.3f} "
                 f"log_std={float(actor.log_std.mean()):.3f} kl_coef={args.kl_coef} clip={args.clip}"
             )
+        elif getattr(args, "from_bc", None) and reference is None:
+            # Power-fail resume of an old checkpoint that lacked a frozen KL anchor.
+            import copy
+            blob = torch.load(args.from_bc, map_location=device, weights_only=False)
+            reference = copy.deepcopy(actor).eval()
+            reference.load_state_dict(blob["actor"])
+            for parameter in reference.parameters():
+                parameter.requires_grad_(False)
+            if not rl_ready and teacher is None:
+                rl_at_steps = 0 if rl_at_steps is None else rl_at_steps
+                rl_ready = True
+            emit(f"[mappo] resume KL anchor from bc={args.from_bc}")
+        elif bool(getattr(args, "resume", False)) and teacher is None and not rl_ready:
+            rl_at_steps = 0 if rl_at_steps is None else rl_at_steps
+            rl_ready = True
         while still_training(env_steps, args.imitation_max_steps, args.rl_steps, teacher is not None, rl_at_steps):
             obs_buf, raw_buf, logp_buf = [], [], []
             state_buf, reward_buf, done_buf, value_buf = [], [], [], []
@@ -881,7 +1047,7 @@ def train(args):
                     preferred, executed = teacher.propose(env)
                 use_teacher = torch.rand(env.n, device=device) < beta if teacher is not None else torch.zeros(env.n, dtype=torch.bool, device=device)
                 learner_intent = pursuer_command(mean if phase != "rl" else raw)
-                learner = apply_pursuer_safety(env, learner_intent)
+                learner = filter_intent(learner_intent)
                 learner_cmd = learner.executed
                 env_steps += int(env.n)
                 command = torch.zeros(env.n, state.shape[1], action_dim, device=device)
@@ -945,9 +1111,11 @@ def train(args):
             with torch.no_grad():
                 boot_state = env.state()
                 boot_progress = 1.0 - env.rules.steps.float() / max_steps
-                last_value = critic(graph_observation(
-                    boot_state, env, forecaster.forecast(boot_state, boot_progress, *radar_track(env))
-                ).flatten(1))
+                if use_epn:
+                    boot_forecast = forecaster.forecast(boot_state, boot_progress, *radar_track(env))
+                else:
+                    boot_forecast = torch.zeros(env.n, n_pursuers, FUTURE_STEPS * 3, device=device)
+                last_value = critic(graph_observation(boot_state, env, boot_forecast).flatten(1))
                 reward = torch.stack(reward_buf)
                 value = torch.stack(value_buf)
                 done_t = torch.stack(done_buf)
@@ -1032,12 +1200,15 @@ def train(args):
                         if consecutive >= 2:
                             stop_early = True
                             break
-            epn_mse = forecaster.update(
-                torch.stack(sequence_buf),
-                torch.stack(pursuer_buf),
-                torch.stack(evader_buf),
-                torch.stack(episode_buf),
-            )
+            if use_epn:
+                epn_mse = forecaster.update(
+                    torch.stack(sequence_buf),
+                    torch.stack(pursuer_buf),
+                    torch.stack(evader_buf),
+                    torch.stack(episode_buf),
+                )
+            else:
+                epn_mse = 0.0
             row = {
                 "update": update,
                 "episodes": completed,
@@ -1066,6 +1237,11 @@ def train(args):
                 "collision_rate": (static_hits + dynamic_hits) / finished_steps if finished_steps else 0.0,
                 "matched": matched,
                 "aeg": evader_level == "aeg",
+                "use_epn": use_epn,
+                "use_aeg": use_aeg,
+                "use_hetero": use_hetero,
+                "use_safety": use_safety,
+                "encoder": encoder_kind,
             }
             if evader_level == "aeg":
                 rates = aeg.stats()["capture_rates"]
@@ -1114,15 +1290,36 @@ def train(args):
                         best_snap = snapshot()
                         emit(f"[mappo] confirmed capture={best_capture:.3f} phase={phase} steps={env_steps}")
             update += 1
-            if update % 10 == 0:
-                persist("checkpoint")
+            # ~every 5 updates (~20k env-steps): survive hard power loss with little waste.
+            if update % 5 == 0 or stop_requested:
+                persist("checkpoint" if not stop_requested else "signal-save")
+            if stop_requested:
+                emit(f"[mappo] stop after signal={stop_signum} steps={env_steps} update={update}")
+                raise SystemExit(128 + int(stop_signum or 15))
         persist("final")
         if best_snap is not None:
             restore(best_snap)
         if evader_level == "aeg":
             for index in range(env.n):
                 _apply_level(env, index, "medium")
-        torch.save(_payload(actor, critic, forecaster, history, evader_level, static_count, dynamic_count, args.teacher, args.scene, evader_level == "aeg"), args.output / "mappo_eval.pt")
+        _atomic_torch_save(
+            _payload(
+                actor,
+                critic,
+                forecaster,
+                history,
+                evader_level,
+                static_count,
+                dynamic_count,
+                args.teacher,
+                args.scene,
+                use_aeg=use_aeg,
+                use_epn=use_epn,
+                use_safety=use_safety,
+                encoder=encoder_kind,
+            ),
+            args.output / "mappo_eval.pt",
+        )
         actor_report = _evaluate_batches(
             env, forecaster, observe, evader_command, max_steps, pursue_actor, 10_000_000, args.final_episodes, args,
         )
@@ -1137,12 +1334,22 @@ def train(args):
             "perception": args.perception,
             "dagger": teacher is not None and any(row.get("phase") == "dagger" for row in history),
             "teacher_eval": held_teacher,
-            "control": "learner mean action, no teacher in the action, safety shield on",
+            "control": (
+                "learner mean action, no teacher in the action, "
+                + ("safety shield on" if use_safety else "safety shield off")
+            ),
             "eval_evader_level": "medium" if evader_level == "aeg" else evader_level,
             "checkpoint": "mappo_eval.pt",
             "selection": "best confirmed" if best_snap is not None else "final",
             "best_capture": best_capture if best_capture >= 0 else None,
             "matched": matched,
+            "ablation": {
+                "encoder": encoder_kind,
+                "epn": use_epn,
+                "aeg": use_aeg,
+                "safety": use_safety,
+                "from_bc": None if getattr(args, "from_bc", None) is None else str(args.from_bc),
+            },
         }
         (args.output / "eval.json").write_text(json.dumps(evaluation, indent=2))
         teacher_rate = 0.0 if held_teacher is None else held_teacher["capture_rate"]
@@ -1161,13 +1368,28 @@ def train(args):
         app.close()
 
 
-def _payload(actor, critic, forecaster, history, evader_level, static_count, dynamic_count, teacher, scene, use_aeg=False) -> dict:
+def _payload(
+    actor,
+    critic,
+    forecaster,
+    history,
+    evader_level,
+    static_count,
+    dynamic_count,
+    teacher,
+    scene,
+    use_aeg=False,
+    use_epn=True,
+    use_safety=True,
+    encoder="hetero",
+) -> dict:
     return {
         "actor": actor.state_dict(),
         "critic": critic.state_dict(),
         "epn": forecaster.net.state_dict(),
         "history": history,
         "imitation": teacher != "none",
+        "encoder": encoder,
         "contract": {
             "action": ["vx", "vy", "vz", "yaw_rate"],
             "pursuer_horizontal": PURSUER_HORIZONTAL,
@@ -1179,11 +1401,13 @@ def _payload(actor, critic, forecaster, history, evader_level, static_count, dyn
             "capture_required": 1,
             "collision_penalty": COLLISION_PENALTY,
             "time_penalty": TIME_PENALTY,
-            "epn": True,
+            "epn": bool(use_epn),
             "evader_level": evader_level,
             "static_obstacles": static_count,
             "dynamic_obstacles": dynamic_count,
             "aeg": bool(use_aeg),
+            "safety": bool(use_safety),
+            "encoder": encoder,
             "teacher": None if teacher == "none" else teacher,
             "scene": scene,
         },
@@ -1219,6 +1443,16 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--from-bc", type=Path, default=None,
                         help="Load this behavior-cloning actor and EPN, then train RL with a frozen KL anchor")
+    parser.add_argument("--no-epn", action="store_true", help="Ablation: zero forecast features and skip EPN updates")
+    parser.add_argument("--no-aeg", action="store_true", help="Ablation: freeze evader difficulty at medium")
+    parser.add_argument("--no-hetero", action="store_true", help="Ablation: replace HeteroEncoder with a flat MLP")
+    parser.add_argument("--no-safety", action="store_true", help="Ablation: bypass the shared brake shield")
+    parser.add_argument(
+        "--ablation",
+        choices=("full", "pure", "no_hetero", "no_bc", "no_epn", "no_aeg", "no_safety"),
+        default=None,
+        help="Preset leave-one-out / pure MAPPO flags (can still override individually)",
+    )
     parser.add_argument(
         "--resume",
         action="store_true",
@@ -1227,9 +1461,25 @@ def main():
     parser.add_argument("--allow-partial-resume", action="store_true",
                         help="Explicitly accept resetting replay, optimizers and curriculum; pure RL only")
     args = parser.parse_args()
+    if args.ablation == "pure":
+        args.no_epn = True
+        args.no_aeg = True
+        args.from_bc = None
+    elif args.ablation == "no_hetero":
+        args.no_hetero = True
+    elif args.ablation == "no_bc":
+        args.from_bc = None
+    elif args.ablation == "no_epn":
+        args.no_epn = True
+    elif args.ablation == "no_aeg":
+        args.no_aeg = True
+    elif args.ablation == "no_safety":
+        args.no_safety = True
     if args.from_bc is not None:
-        if args.teacher != "none" or args.resume:
+        if args.teacher != "none":
             parser.error("--from-bc starts RL from the saved actor and does not rerun BC or DAgger")
+        if args.resume and not args.allow_partial_resume:
+            parser.error("--from-bc with --resume needs --allow-partial-resume (anchor-only reload)")
         if not args.from_bc.is_file():
             parser.error(f"--from-bc requires {args.from_bc}")
     if args.resume and (not args.allow_partial_resume or args.teacher != "none"):

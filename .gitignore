@@ -36,11 +36,15 @@ outputs/
 *.log
 configurable-pursuit/runtime/
 
-# Checkpoints & datasets (keep published BC checkpoint)
+# Checkpoints & datasets (keep published BC / eval weights)
 *.pt
 *.pth
 *.ckpt
+*.pt.mirror
 !results/bc-orca-300/bc_orca.pt
+!results/bc-apf-300/bc_apf.pt
+!results/**/mappo_eval.pt
+!results/**/matd3_eval.pt
 
 # Backups & local scratch
 *.bak

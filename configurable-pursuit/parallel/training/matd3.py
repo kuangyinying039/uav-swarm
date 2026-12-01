@@ -34,6 +34,8 @@ from parallel.env.radar5_contract import (
 )
 from parallel.training.mappo import (
     _apply_level,
+    _atomic_torch_save,
+    _atomic_write_text,
     _build_app,
     _evaluate_controller,
     imitation_phase,
@@ -357,29 +359,9 @@ def train(args):
         dagger_origin = None
         env_steps = 0
         rl_at_steps = None
-        reference_actor = None
         low_streak = 0
         best_monitor = -1.0
         critic_warmup = 0
-        if bool(getattr(args, "resume", False)):
-            ckpt_path = args.output / "matd3.pt"
-            if not ckpt_path.is_file():
-                raise FileNotFoundError(f"--resume needs {ckpt_path}")
-            payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-            actor.load_state_dict(payload["actor"])
-            actor_target.load_state_dict(payload.get("actor_target") or payload["actor"])
-            critic.load_state_dict(payload["critic"])
-            critic_target.load_state_dict(payload.get("critic_target") or payload["critic"])
-            if payload.get("epn") is not None:
-                forecaster.net.load_state_dict(payload["epn"])
-            history = list(payload.get("history") or [])
-            if history:
-                update = int(history[-1].get("update") or -1) + 1
-                completed = int(history[-1].get("episodes") or 0)
-                stored = history[-1].get("env_steps")
-                env_steps = int(stored) if stored is not None else update * args.rollout_steps * args.num_envs
-                critic_warmup = 0
-            emit(f"[matd3] resume from {ckpt_path} steps={env_steps} update={update} episodes={completed}")
         rl_at = None
         extend_note = False
         bc_trace: list[float] = []
@@ -387,6 +369,85 @@ def train(args):
         last_bc = 1.0e9
         rl_ready = False
         init_capture = None
+
+        def persist(tag: str = "checkpoint") -> None:
+            payload = _payload(actor, critic, actor_target, critic_target, forecaster, history, args)
+            payload["anchor"] = None if anchor is None else {
+                key: value.detach().cpu().clone() for key, value in anchor.state_dict().items()
+            }
+            payload["rl_meta"] = {
+                "rl_at_steps": rl_at_steps,
+                "rl_ready": bool(rl_ready),
+                "init_capture": init_capture,
+                "best_capture": best_capture,
+                "env_steps": int(env_steps),
+                "update": int(update),
+                "episodes": int(completed),
+            }
+            _atomic_torch_save(payload, args.output / "matd3.pt")
+            _atomic_write_text(args.output / "history.json", json.dumps(history, indent=2))
+            emit(f"[matd3] {tag} steps={env_steps} update={update} episodes={completed}")
+
+        if bool(getattr(args, "resume", False)):
+            import os as _os
+
+            ckpt_path = args.output / "matd3.pt"
+            mirror_path = args.output / "matd3.pt.mirror"
+            if not ckpt_path.is_file() and mirror_path.is_file():
+                emit(f"[matd3] restoring primary from mirror {mirror_path}")
+                _os.replace(mirror_path, ckpt_path)
+            if not ckpt_path.is_file():
+                raise FileNotFoundError(f"--resume needs {ckpt_path}")
+            try:
+                payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+            except Exception as exc:
+                if not mirror_path.is_file():
+                    raise
+                emit(f"[matd3] primary checkpoint unreadable ({exc}); using mirror")
+                payload = torch.load(mirror_path, map_location="cpu", weights_only=False)
+                _atomic_torch_save(payload, ckpt_path)
+            actor.load_state_dict(payload["actor"])
+            actor_target.load_state_dict(payload.get("actor_target") or payload["actor"])
+            critic.load_state_dict(payload["critic"])
+            critic_target.load_state_dict(payload.get("critic_target") or payload["critic"])
+            if payload.get("epn") is not None:
+                forecaster.net.load_state_dict(payload["epn"])
+            history = list(payload.get("history") or [])
+            meta = payload.get("rl_meta") or {}
+            last = history[-1] if history else {}
+            update = int(meta.get("update") if meta.get("update") is not None else last.get("update") or -1) + 1
+            completed = int(meta.get("episodes") or last.get("episodes") or 0)
+            stored = meta.get("env_steps") if meta.get("env_steps") is not None else last.get("env_steps")
+            env_steps = int(stored) if stored is not None else update * args.rollout_steps * args.num_envs
+            if meta.get("rl_at_steps") is not None:
+                rl_at_steps = int(meta["rl_at_steps"])
+            rl_ready = bool(meta.get("rl_ready", teacher is None))
+            if meta.get("init_capture") is not None:
+                init_capture = float(meta["init_capture"])
+                best_capture = float(meta.get("best_capture", init_capture))
+            if payload.get("anchor") is not None:
+                anchor = copy.deepcopy(actor).eval()
+                anchor.load_state_dict(payload["anchor"])
+                for parameter in anchor.parameters():
+                    parameter.requires_grad_(False)
+            critic_warmup = 0
+            emit(f"[matd3] resume from {ckpt_path} steps={env_steps} update={update} episodes={completed}")
+
+        import signal
+
+        # Defer stop to the end of an update. Raising SystemExit from a signal
+        # handler mid Isaac/PhysX step is what left us with abrupt 143 exits.
+        stop_requested = False
+        stop_signum = 0
+
+        def _request_stop(signum, _frame):
+            nonlocal stop_requested, stop_signum
+            stop_requested = True
+            stop_signum = int(signum)
+            emit(f"[matd3] caught signal={signum}; will checkpoint after this update")
+
+        signal.signal(signal.SIGTERM, _request_stop)
+        signal.signal(signal.SIGINT, _request_stop)
         def fresh_critic() -> None:
             nonlocal critic, critic_target, critic_optim
             critic = TwinCritic(state_dim, n_pursuers * action_dim).to(device)
@@ -431,7 +492,7 @@ def train(args):
             env.evader_vertical.copy_(saved_v)
             return report
 
-        if getattr(args, "from_bc", None):
+        if getattr(args, "from_bc", None) and not bool(getattr(args, "resume", False)):
             blob = torch.load(args.from_bc, map_location=device, weights_only=False)
             incoming = blob["actor"]
             owned = actor.state_dict()
@@ -453,6 +514,19 @@ def train(args):
             best_capture = init_capture
             best_snap = snapshot()
             emit(f"[matd3] rl from bc={args.from_bc} init_capture={init_capture:.3f}")
+        elif getattr(args, "from_bc", None) and anchor is None:
+            blob = torch.load(args.from_bc, map_location=device, weights_only=False)
+            anchor = copy.deepcopy(actor).eval()
+            anchor.load_state_dict({k: v for k, v in blob["actor"].items() if k in actor.state_dict()})
+            for parameter in anchor.parameters():
+                parameter.requires_grad_(False)
+            if not rl_ready and teacher is None:
+                rl_at_steps = 0 if rl_at_steps is None else rl_at_steps
+                rl_ready = True
+            emit(f"[matd3] resume KL/BC anchor from bc={args.from_bc}")
+        elif bool(getattr(args, "resume", False)) and teacher is None and not rl_ready:
+            rl_at_steps = 0 if rl_at_steps is None else rl_at_steps
+            rl_ready = True
 
         while still_training(env_steps, args.imitation_max_steps, args.rl_steps, teacher is not None, rl_at_steps):
             sequence_buf, pursuer_buf, evader_buf, episode_buf = [], [], [], []
@@ -674,7 +748,6 @@ def train(args):
                 row["aeg_level"] = aeg.current_level
                 row["aeg_rates"] = {name: None if value != value else value for name, value in rates.items()}
             history.append(row)
-            (args.output / "history.json").write_text(json.dumps(history, indent=2))
             emit(
                 f"[matd3] update={update} episodes={completed}/{args.episodes} "
                 f"phase={row['phase']} capture_rate={row['capture_rate']:.3f} reward={row['mean_reward']:.3f} "
@@ -716,16 +789,22 @@ def train(args):
                         best_snap = snapshot()
                         emit(f"[matd3] confirmed capture={best_capture:.3f} phase={phase} steps={env_steps}")
             update += 1
-            if update % 10 == 0:
-                torch.save(_payload(actor, critic, actor_target, critic_target, forecaster, history, args), args.output / "matd3.pt")
-        torch.save(_payload(actor, critic, actor_target, critic_target, forecaster, history, args), args.output / "matd3.pt")
+            if update % 5 == 0 or stop_requested:
+                persist("checkpoint" if not stop_requested else "signal-save")
+            if stop_requested:
+                emit(f"[matd3] stop after signal={stop_signum} steps={env_steps} update={update}")
+                raise SystemExit(128 + int(stop_signum or 15))
+        persist("final")
         emit(f"[matd3] wrote {args.output / 'matd3.pt'} episodes={completed}")
         if best_snap is not None:
             restore(best_snap)
         if evader_level == "aeg":
             for index in range(env.n):
                 _apply_level(env, index, "medium")
-        torch.save(_payload(actor, critic, actor_target, critic_target, forecaster, history, args), args.output / "matd3_eval.pt")
+        _atomic_torch_save(
+            _payload(actor, critic, actor_target, critic_target, forecaster, history, args),
+            args.output / "matd3_eval.pt",
+        )
         actor_report = _evaluate_batches(
             env, forecaster, observe, evader_command, max_steps, pursue_actor, 10_000_000, args.final_episodes,
         )
@@ -872,8 +951,10 @@ def main():
                         help="Explicitly accept resetting replay, optimizers and curriculum; pure RL only")
     args = parser.parse_args()
     if args.from_bc is not None:
-        if args.teacher != "none" or args.resume:
+        if args.teacher != "none":
             parser.error("--from-bc starts RL from the saved actor and does not rerun BC or DAgger")
+        if args.resume and not args.allow_partial_resume:
+            parser.error("--from-bc with --resume needs --allow-partial-resume (anchor-only reload)")
         if not args.from_bc.is_file():
             parser.error(f"--from-bc requires {args.from_bc}")
     if args.resume and (not args.allow_partial_resume or args.teacher != "none"):

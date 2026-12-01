@@ -93,9 +93,21 @@ def detect_events(state, *, goal_position, static, background, radii,
         outside=state[:,:,:2].abs().gt(extent-evader_radius).any(-1)|previous_state[:,:,:2].abs().gt(extent-evader_radius).any(-1)
         pursuer_out=outside.clone()
         pursuer_out[:,0]=False
-        aircraft_failure=static_craft|dynamic_craft|body|(pursuer_out&active)
-        static_hit=static_craft.any(-1)
-        dynamic_hit=dynamic_craft.any(-1)
+        # Engineering failure is distinct from task collisions/capture. Compare
+        # height to the configured interval directly so representable endpoints
+        # are accepted without subtractive roundoff at the boundary.
+        height_low = diagnostic_state[..., 2] < config['physical_failure']['min_height']
+        height_high = diagnostic_state[..., 2] > config['physical_failure']['max_height']
+        excessive_speed = torch.linalg.vector_norm(diagnostic_state[..., 7:9], dim=-1) > config['physical_failure']['max_horizontal_speed']
+        instability = (height_low | height_high | excessive_speed) & active
+        # Single-craft failures only disable that craft; episode keeps going unless
+        # the evader itself fails or every pursuer is down.
+        aircraft_failure=static_craft|dynamic_craft|body|(pursuer_out&active)|instability
+        static_hit=static_craft[:,0]
+        dynamic_hit=dynamic_craft[:,0]
+        physical_failure=instability[:,0]
+        pursuer_down=(~active[:,1:])|aircraft_failure[:,1:]
+        all_pursuers_crashed=pursuer_down.all(-1) if pursuer_down.shape[1] else torch.zeros(state.shape[0],dtype=torch.bool,device=state.device)
         pursuer_obstacle=(static_craft[:,1:]|dynamic_craft[:,1:]).any(-1)
         pursuer_peer=_body_contact(previous_state[:,1:,:3],state[:,1:,:3],active[:,1:],2*evader_radius).any(-1)
     else:
@@ -111,53 +123,61 @@ def detect_events(state, *, goal_position, static, background, radii,
         aircraft_failure=torch.zeros(state.shape[:2],dtype=torch.bool,device=state.device)
         pursuer_obstacle=torch.zeros(state.shape[0],dtype=torch.bool,device=state.device)
         pursuer_peer=torch.zeros_like(pursuer_obstacle)
+        height_low = diagnostic_state[..., 2] < config['physical_failure']['min_height']
+        height_high = diagnostic_state[..., 2] > config['physical_failure']['max_height']
+        excessive_speed = torch.linalg.vector_norm(diagnostic_state[..., 7:9], dim=-1) > config['physical_failure']['max_horizontal_speed']
+        instability = height_low | height_high | excessive_speed
+        physical_failure = torch.zeros_like(static_hit)
+        all_pursuers_crashed = torch.zeros_like(static_hit)
     captured=capture_mask.any(-1)
     captor=torch.where(captured,capture_mask.long().argmax(-1),-1) if capture_mask.shape[1] else torch.full_like(captured,-1,dtype=torch.long)
     boundary_hit=((bounds<=0).any(-1) |
         ((torch.tensor(boundary_half_extent,device=state.device,dtype=static.dtype)-evader_radius-oldpos.abs())<=0).any(-1))
-    collision=static_hit|dynamic_hit|boundary_hit|captured
+    # Episode-level obstacle/boundary collisions are evader-only under free_3d.
+    evader_collision=static_hit|dynamic_hit
+    collision=evader_collision|boundary_hit|captured
     if flight_mode=='free_3d' and goal_height is not None:
         offset=state[:,0,2]-goal_height
         goal_reached=torch.sqrt(distance.square()+offset.square())<config['goal_radius']
     else:
         goal_reached=distance<config['goal_radius']
-    # Engineering failure is distinct from task collisions/capture. Compare
-    # height to the configured interval directly so representable endpoints
-    # are accepted without subtractive roundoff at the boundary.
-    height_low = diagnostic_state[..., 2] < config['physical_failure']['min_height']
-    height_high = diagnostic_state[..., 2] > config['physical_failure']['max_height']
-    excessive_speed = torch.linalg.vector_norm(diagnostic_state[..., 7:9], dim=-1) > config['physical_failure']['max_horizontal_speed']
-    instability = height_low | height_high | excessive_speed
-    if flight_mode=='free_3d':
-        instability=instability&active
-    physical_failure = instability.any(-1) if flight_mode == 'free_3d' else torch.zeros_like(collision)
     info=dict(goal_reached=goal_reached,captured=captured,captor_id=captor,
         capture_mask=capture_mask,static_collision=static_hit,dynamic_collision=dynamic_hit,
-        boundary_collision=boundary_hit,collision=collision,
+        boundary_collision=boundary_hit,collision=collision,evader_collision=evader_collision,
         physical_failure=physical_failure,physical_instability=instability,
         physical_height_low=height_low,physical_height_high=height_high,
         physical_excessive_speed=excessive_speed,
-        aircraft_failure=aircraft_failure,
+        aircraft_failure=aircraft_failure,all_pursuers_crashed=all_pursuers_crashed,
         pursuer_obstacle=pursuer_obstacle,pursuer_peer=pursuer_peer,
         clearance=torch.minimum(static_clear,(dynamic_clear.amin(-1) if dynamic_clear.shape[1] else torch.full_like(static_clear,float('inf')))))
     return info,distance,static_clear,dynamic_clear
 
 
 def resolve_termination(events, *, steps, max_steps, config=None):
-    """事件优先级与奖励启用无关；分别保留所有事实与唯一结算结果。"""
+    """事件优先级与奖励启用无关；分别保留所有事实与唯一结算结果。
+
+    free_3d 口径：追捕机单机碰撞/失稳只失效；整局结束于捕获、逃逸机撞障/越界/失稳、
+    追捕机全部失效、逃逸成功或超时。
+    """
     config=load_settings()['task'] if config is None else config
+    all_down=events.get('all_pursuers_crashed')
+    if all_down is None:
+        all_down=torch.zeros_like(events['captured'])
     event_flags=(events['captured'],events['static_collision'],events['dynamic_collision'],
                  events['boundary_collision'],events['physical_failure'])
-    failure=events['collision']|events['physical_failure']
+    failure=events['collision']|events['physical_failure']|all_down
     success=events['goal_reached'] & ~failure
     terminated=torch.zeros_like(success)
     for name,flag in zip(EVENT_NAMES[:5],event_flags):
         if config['terminate_on'][name]:terminated |= flag
+    if config['terminate_on'].get('all_pursuers_crashed', True):
+        terminated |= all_down
     if config['terminate_on']['success']:terminated |= success
     truncated=(steps>=max_steps)&~terminated
-    # 0 ongoing, 1 captured, 2 static, 3 dynamic, 4 boundary, 5 physical, 6 success, 7 timeout
+    # 0 ongoing, 1 captured, 2 static(evader), 3 dynamic(evader), 4 boundary,
+    # 5 physical(evader), 6 success, 7 timeout, 8 all_pursuers_crashed
     outcome=torch.zeros_like(steps)
-    for index,flag in enumerate((*event_flags,success,truncated),1):
+    for index,flag in enumerate((*event_flags,success,truncated,all_down),1):
         outcome=torch.where((outcome==0)&flag,index,outcome)
     return terminated,truncated,success,outcome
 

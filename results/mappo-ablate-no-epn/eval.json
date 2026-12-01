@@ -1,0 +1,30 @@
+{
+  "episodes": 1024,
+  "captures": 688,
+  "capture_rate": 0.671875,
+  "static_collisions": 10,
+  "dynamic_collisions": 167,
+  "collision_rate": 0.1728515625,
+  "out_of_bounds": 3,
+  "physical_failures": 0,
+  "goals": 41,
+  "timeouts": 115,
+  "ongoing": 0,
+  "teacher": "none",
+  "perception": "mid360",
+  "dagger": false,
+  "teacher_eval": null,
+  "control": "learner mean action, no teacher in the action, safety shield on",
+  "eval_evader_level": "medium",
+  "checkpoint": "mappo_eval.pt",
+  "selection": "best confirmed",
+  "best_capture": 0.68359375,
+  "matched": false,
+  "ablation": {
+    "encoder": "hetero",
+    "epn": false,
+    "aeg": true,
+    "safety": true,
+    "from_bc": "/srv/data/projects/kyy/xieton/repro/results/bc-orca-300/bc_orca.pt"
+  }
+}

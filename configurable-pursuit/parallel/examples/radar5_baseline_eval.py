@@ -217,6 +217,7 @@ def run_method(env, method: str, seeds: list[int], level: str) -> dict:
         "out_of_bounds": int((outcome == 4).sum()),
         "static_collisions": int((outcome == 2).sum()),
         "dynamic_collisions": int((outcome == 3).sum()),
+        "evader_collisions": int(((outcome == 2) | (outcome == 3)).sum()),
         "physical_failures": int((outcome == 5).sum()),
         "all_pursuers_crashed": int((outcome == 8).sum()),
         "capture_rate": float(captured.float().mean()),

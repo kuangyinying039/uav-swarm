@@ -23,6 +23,7 @@
       "dynamic_collision": true,
       "out_of_bounds": true,
       "physical_failure": true,
+      "all_pursuers_crashed": true,
       "success": true
     },
     "physical_failure": {
@@ -60,6 +61,10 @@
       "timeout": {
         "enabled": true,
         "scale": -20.0
+      },
+      "all_pursuers_crashed": {
+        "enabled": true,
+        "scale": 40.0
       },
       "progress": {
         "enabled": true,

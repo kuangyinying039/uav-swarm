@@ -1,0 +1,181 @@
+{
+  "episodes": 200,
+  "seed_start": 4100000,
+  "env_width": 100,
+  "perception": "mid360",
+  "formation": "one_side",
+  "levels_m_s": {
+    "medium": [
+      1.46,
+      0.84
+    ],
+    "hard": [
+      1.52,
+      0.88
+    ],
+    "severe": [
+      1.72,
+      1.0
+    ]
+  },
+  "variants": {
+    "full": {
+      "checkpoint": "/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl/mappo_eval.pt",
+      "encoder": "hetero",
+      "epn": true,
+      "eval_safety": true
+    },
+    "full_safety_off": {
+      "checkpoint": "/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl/mappo_eval.pt",
+      "encoder": "hetero",
+      "epn": true,
+      "eval_safety": false
+    }
+  },
+  "levels": {
+    "medium": {
+      "methods": {
+        "full": {
+          "episodes": 200,
+          "captures": 126,
+          "capture_rate": 0.63,
+          "goals": 8,
+          "goal_rate": 0.04,
+          "timeouts": 21,
+          "timeout_rate": 0.105,
+          "out_of_bounds": 0,
+          "static_collisions": 5,
+          "dynamic_collisions": 40,
+          "collision_rate": 0.225,
+          "physical_failures": 0,
+          "all_pursuers_crashed": 0,
+          "safety_completions": 126,
+          "safety_completion_rate": 0.63,
+          "mean_capture_steps": 70.04762013753255,
+          "mean_capture_seconds": 13.92174482345581,
+          "pursuer_obstacle_collision_rate": 0.21,
+          "peer_collision_rate": 0.005,
+          "seconds": 50.58008170127869
+        },
+        "full_safety_off": {
+          "episodes": 200,
+          "captures": 51,
+          "capture_rate": 0.255,
+          "goals": 3,
+          "goal_rate": 0.015,
+          "timeouts": 0,
+          "timeout_rate": 0.0,
+          "out_of_bounds": 0,
+          "static_collisions": 108,
+          "dynamic_collisions": 38,
+          "collision_rate": 0.73,
+          "physical_failures": 0,
+          "all_pursuers_crashed": 0,
+          "safety_completions": 44,
+          "safety_completion_rate": 0.22,
+          "mean_capture_steps": 33.72549135544721,
+          "mean_capture_seconds": 6.657255051182766,
+          "pursuer_obstacle_collision_rate": 0.725,
+          "peer_collision_rate": 0.095,
+          "seconds": 21.929051876068115
+        }
+      }
+    },
+    "hard": {
+      "methods": {
+        "full": {
+          "episodes": 200,
+          "captures": 137,
+          "capture_rate": 0.685,
+          "goals": 2,
+          "goal_rate": 0.01,
+          "timeouts": 18,
+          "timeout_rate": 0.09,
+          "out_of_bounds": 2,
+          "static_collisions": 1,
+          "dynamic_collisions": 40,
+          "collision_rate": 0.205,
+          "physical_failures": 0,
+          "all_pursuers_crashed": 0,
+          "safety_completions": 137,
+          "safety_completion_rate": 0.685,
+          "mean_capture_steps": 71.04379478510279,
+          "mean_capture_seconds": 14.11999950269713,
+          "pursuer_obstacle_collision_rate": 0.195,
+          "peer_collision_rate": 0.0,
+          "seconds": 51.88574552536011
+        },
+        "full_safety_off": {
+          "episodes": 200,
+          "captures": 42,
+          "capture_rate": 0.21,
+          "goals": 5,
+          "goal_rate": 0.025,
+          "timeouts": 3,
+          "timeout_rate": 0.015,
+          "out_of_bounds": 0,
+          "static_collisions": 112,
+          "dynamic_collisions": 38,
+          "collision_rate": 0.75,
+          "physical_failures": 0,
+          "all_pursuers_crashed": 0,
+          "safety_completions": 32,
+          "safety_completion_rate": 0.16,
+          "mean_capture_steps": 36.92857015700567,
+          "mean_capture_seconds": 7.297618695667812,
+          "pursuer_obstacle_collision_rate": 0.745,
+          "peer_collision_rate": 0.15,
+          "seconds": 43.13048505783081
+        }
+      }
+    },
+    "severe": {
+      "methods": {
+        "full": {
+          "episodes": 200,
+          "captures": 111,
+          "capture_rate": 0.555,
+          "goals": 5,
+          "goal_rate": 0.025,
+          "timeouts": 28,
+          "timeout_rate": 0.14,
+          "out_of_bounds": 4,
+          "static_collisions": 6,
+          "dynamic_collisions": 46,
+          "collision_rate": 0.26,
+          "physical_failures": 0,
+          "all_pursuers_crashed": 0,
+          "safety_completions": 111,
+          "safety_completion_rate": 0.555,
+          "mean_capture_steps": 73.25225211478569,
+          "mean_capture_seconds": 14.56270223050504,
+          "pursuer_obstacle_collision_rate": 0.235,
+          "peer_collision_rate": 0.0,
+          "seconds": 52.14426398277283
+        },
+        "full_safety_off": {
+          "episodes": 200,
+          "captures": 40,
+          "capture_rate": 0.2,
+          "goals": 8,
+          "goal_rate": 0.04,
+          "timeouts": 0,
+          "timeout_rate": 0.0,
+          "out_of_bounds": 1,
+          "static_collisions": 115,
+          "dynamic_collisions": 36,
+          "collision_rate": 0.755,
+          "physical_failures": 0,
+          "all_pursuers_crashed": 0,
+          "safety_completions": 32,
+          "safety_completion_rate": 0.16,
+          "mean_capture_steps": 37.050001525878905,
+          "mean_capture_seconds": 7.326499557495117,
+          "pursuer_obstacle_collision_rate": 0.745,
+          "peer_collision_rate": 0.145,
+          "seconds": 31.480151653289795
+        }
+      }
+    }
+  }
+}

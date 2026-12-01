@@ -152,5 +152,5 @@ class BatchRules:
             previous_distance=previous_distance,steps=self.steps,task=task)
         info=dict(task.info,reward_terms=terms,reward_raw_terms=self.reward.last_raw.clone(),
                   reward_term_names=self.reward.term_names,
-                  outcome_names=("ongoing","captured","static_collision","dynamic_collision","out_of_bounds","physical_failure","success","timeout"))
+                  outcome_names=("ongoing","captured","static_collision","dynamic_collision","out_of_bounds","physical_failure","success","timeout","all_pursuers_crashed"))
         return reward,task.terminated,task.truncated,info

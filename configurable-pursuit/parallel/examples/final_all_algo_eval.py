@@ -35,9 +35,16 @@ DEFAULT_CHECKPOINTS = {
     "bc_orca": REPO / "results/bc-orca-300/bc_orca.pt",
     "mappo": REPO / "results/mappo-bc-rl/mappo_eval.pt",
     "matd3": REPO / "results/matd3-bc-rl/matd3_eval.pt",
+    "bc_apf": REPO / "results/bc-apf-300/bc_apf.pt",
+    "mappo_apf": REPO / "results/mappo-bc-apf/mappo_eval.pt",
+    "matd3_apf": REPO / "results/matd3-bc-apf/matd3_eval.pt",
 }
 CLASSICAL = ("apf", "frpn", "orca", "cbf", "mpc")
+# Default final table stays ORCA-teacher pipeline; APF-teacher variants are opt-in.
 LEARNED = ("bc_orca", "mappo", "matd3")
+LEARNED_APF = ("bc_apf", "mappo_apf", "matd3_apf")
+ALL_LEARNED = (*LEARNED, *LEARNED_APF)
+MATD3_METHODS = frozenset({"matd3", "matd3_apf"})
 TABLE_FIELDS = (
     "level",
     "method",
@@ -50,6 +57,7 @@ TABLE_FIELDS = (
     "timeout_rate",
     "static_collisions",
     "dynamic_collisions",
+    "evader_collisions",
     "collision_rate",
     "pursuer_obstacle_collision_rate",
     "peer_collision_rate",
@@ -72,6 +80,7 @@ def _empty_sums() -> dict:
         "out_of_bounds": 0,
         "static_collisions": 0,
         "dynamic_collisions": 0,
+        "evader_collisions": 0,
         "physical_failures": 0,
         "all_pursuers_crashed": 0,
         "safety_completions": 0,
@@ -85,6 +94,12 @@ def _empty_sums() -> dict:
 
 def _accumulate(bucket: dict, summary: dict) -> None:
     bucket["episodes"] += int(summary["episodes"])
+    if "evader_collisions" not in summary:
+        summary = {
+            **summary,
+            "evader_collisions": int(summary.get("static_collisions", 0))
+            + int(summary.get("dynamic_collisions", 0)),
+        }
     for key in (
         "captures",
         "goals",
@@ -92,6 +107,7 @@ def _accumulate(bucket: dict, summary: dict) -> None:
         "out_of_bounds",
         "static_collisions",
         "dynamic_collisions",
+        "evader_collisions",
         "physical_failures",
         "all_pursuers_crashed",
         "safety_completions",
@@ -110,7 +126,7 @@ def _accumulate(bucket: dict, summary: dict) -> None:
 def _finalize(bucket: dict) -> dict:
     total = max(int(bucket["episodes"]), 1)
     captures = int(bucket["captures"])
-    terminal_collisions = int(bucket["static_collisions"]) + int(bucket["dynamic_collisions"])
+    evader_collisions = int(bucket["evader_collisions"])
     return {
         "episodes": int(bucket["episodes"]),
         "captures": captures,
@@ -122,7 +138,8 @@ def _finalize(bucket: dict) -> dict:
         "out_of_bounds": int(bucket["out_of_bounds"]),
         "static_collisions": int(bucket["static_collisions"]),
         "dynamic_collisions": int(bucket["dynamic_collisions"]),
-        "collision_rate": terminal_collisions / total,
+        "evader_collisions": evader_collisions,
+        "collision_rate": evader_collisions / total,
         "physical_failures": int(bucket["physical_failures"]),
         "all_pursuers_crashed": int(bucket["all_pursuers_crashed"]),
         "safety_completions": int(bucket["safety_completions"]),
@@ -137,7 +154,7 @@ def _finalize(bucket: dict) -> dict:
 
 def _load_policy(name: str, path: Path, device, obs_dim: int = 64):
     blob = torch.load(path, map_location=device, weights_only=False)
-    if name == "matd3":
+    if name in MATD3_METHODS:
         actor = Matd3Actor(obs_dim, 4).to(device)
         actor.load_state_dict(blob["actor"])
         kind = "matd3"
@@ -229,6 +246,7 @@ def run_policy(env, actor, kind: str, epn_state, seeds: list[int], level: str) -
         "out_of_bounds": int((outcome == 4).sum()),
         "static_collisions": int((outcome == 2).sum()),
         "dynamic_collisions": int((outcome == 3).sum()),
+        "evader_collisions": int(((outcome == 2) | (outcome == 3)).sum()),
         "physical_failures": int((outcome == 5).sum()),
         "all_pursuers_crashed": int((outcome == 8).sum()),
         "capture_rate": float(captured.float().mean()),
@@ -246,7 +264,10 @@ def run_policy(env, actor, kind: str, epn_state, seeds: list[int], level: str) -
         "min_obstacle_clearance_m": float(_obstacle_gap(env, env.state()[:, 1:, :3], ~env.disabled[:, 1:]).amin(-1).mean()),
         "min_peer_clearance_m": float(_peer_gap(env.state()[:, 1:, :3], ~env.disabled[:, 1:]).amin(-1).mean()),
     }
-    print(f"[final] {level} {kind} {json.dumps({k: summary[k] for k in ('episodes','captures','capture_rate','goals','timeouts','static_collisions','dynamic_collisions','mean_capture_steps')})}", flush=True)
+    print(
+        f"[final] {level} {kind} {json.dumps({k: summary[k] for k in ('episodes','captures','capture_rate','goals','timeouts','evader_collisions','dynamic_collisions','all_pursuers_crashed','mean_capture_steps')})}",
+        flush=True,
+    )
     return summary
 
 
@@ -290,17 +311,18 @@ def _write_tables(report: dict, output: Path) -> None:
         "",
         f"- episodes/level/method: **{report['episodes']}**",
         f"- seed_start: `{report['seed_start']}`",
-        f"- perception: `{report['perception']}`",
+        f"- perception: `{report.get('perception', 'mid360')}`",
         f"- formation: `{report.get('formation', 'one_side')}`",
         "",
-        "| level | method | capture_rate | collision_rate | mean_capture_steps | timeouts | goals | obstacle_coll_rate | peer_coll_rate |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| level | method | capture_rate | evader_collisions | all_pursuers_crashed | mean_capture_steps | timeouts | goals | obstacle_coll_rate | peer_coll_rate |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for row in rows:
         steps = row["mean_capture_steps"]
         steps_s = "—" if steps is None else f"{steps:.1f}"
         lines.append(
-            f"| {row['level']} | {row['method']} | {row['capture_rate']:.3f} | {row['collision_rate']:.3f} | "
+            f"| {row['level']} | {row['method']} | {row['capture_rate']:.3f} | "
+            f"{int(row['evader_collisions'])} | {int(row['all_pursuers_crashed'])} | "
             f"{steps_s} | {row['timeouts']} | {row['goals']} | "
             f"{row['pursuer_obstacle_collision_rate']:.3f} | {row['peer_collision_rate']:.3f} |"
         )
@@ -321,6 +343,9 @@ def main():
     parser.add_argument("--bc-checkpoint", type=Path, default=DEFAULT_CHECKPOINTS["bc_orca"])
     parser.add_argument("--mappo-checkpoint", type=Path, default=DEFAULT_CHECKPOINTS["mappo"])
     parser.add_argument("--matd3-checkpoint", type=Path, default=DEFAULT_CHECKPOINTS["matd3"])
+    parser.add_argument("--bc-apf-checkpoint", type=Path, default=DEFAULT_CHECKPOINTS["bc_apf"])
+    parser.add_argument("--mappo-apf-checkpoint", type=Path, default=DEFAULT_CHECKPOINTS["mappo_apf"])
+    parser.add_argument("--matd3-apf-checkpoint", type=Path, default=DEFAULT_CHECKPOINTS["matd3_apf"])
     args = parser.parse_args()
     if args.episodes < 1 or args.episodes > 1024:
         parser.error("--episodes must be 1..1024")
@@ -330,9 +355,12 @@ def main():
         "bc_orca": args.bc_checkpoint,
         "mappo": args.mappo_checkpoint,
         "matd3": args.matd3_checkpoint,
+        "bc_apf": args.bc_apf_checkpoint,
+        "mappo_apf": args.mappo_apf_checkpoint,
+        "matd3_apf": args.matd3_apf_checkpoint,
     }
     for name in args.methods:
-        if name in LEARNED and not checkpoints[name].is_file():
+        if name in ALL_LEARNED and not checkpoints[name].is_file():
             parser.error(f"missing checkpoint for {name}: {checkpoints[name]}")
 
     args.output.mkdir(parents=True, exist_ok=False)
@@ -348,7 +376,7 @@ def main():
     try:
         policies = {}
         for name in args.methods:
-            if name in LEARNED:
+            if name in ALL_LEARNED:
                 actor, epn, kind = _load_policy(name, checkpoints[name], device)
                 policies[name] = (actor, epn, kind)
                 print(f"[final] loaded {name} from {checkpoints[name]}", flush=True)
@@ -362,9 +390,12 @@ def main():
             "flight_mode": "free_3d",
             "capture": "3D swept contact between the evader and any living pursuer",
             "goal": "evader inside the 3D goal ball and no failure (escape success)",
-            "collision_rate": "fraction of episodes whose terminal outcome is static or dynamic collision",
+            "termination": "evader obstacle/boundary/physical failure, capture, all pursuers crashed, goal, or timeout; single pursuer crash only disables that craft",
+            "evader_collisions": "episodes ending because the evader hit a static or dynamic obstacle",
+            "collision_rate": "evader_collisions / episodes (evader terminal obstacle collisions only)",
             "pursuer_obstacle_collision_rate": "fraction of episodes in which any pursuer touched an obstacle while the episode was still open",
             "peer_collision_rate": "fraction of episodes in which two pursuers touched while open",
+            "all_pursuers_crashed": "episodes ending because every pursuer was disabled",
             "evader": "goal_avoid at the three AEG levels",
             "levels_m_s": {level: list(LEVEL_SPEED[level]) for level in args.levels},
             "spawn": "handoff triangle on the goal side of the evader, 8-10 m, initially visible"
@@ -373,7 +404,7 @@ def main():
             "perception": "mid360" if args.perception == "mid360" else "simulator truth",
             "formation": args.formation,
             "control": "learner/teacher intent then shared brake half-space shield",
-            "checkpoints": {name: str(checkpoints[name]) for name in args.methods if name in LEARNED},
+            "checkpoints": {name: str(checkpoints[name]) for name in args.methods if name in ALL_LEARNED},
             "methods": list(args.methods),
             "levels": {},
         }

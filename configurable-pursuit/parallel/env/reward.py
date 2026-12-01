@@ -43,9 +43,13 @@ class EvaderReward:
 
     def compute(self,state,*,goal_position,previous_distance,steps,task):
         self.history=torch.roll(self.history,-1,1);self.history[:,-1]=task.distance
+        all_down=task.info.get('all_pursuers_crashed')
+        if all_down is None:
+            all_down=torch.zeros_like(task.info['captured'])
         event_flags=(task.info['captured'],task.info['static_collision'],task.info['dynamic_collision'],
                      task.info['boundary_collision'],task.info['physical_failure'],task.info['success'],task.truncated)
         signals={name:flag.to(state.dtype) for name,flag in zip(EVENT_NAMES,event_flags)}
+        signals['all_pursuers_crashed']=all_down.to(state.dtype)
         signals['progress']=self.progress_signal(previous_distance,task.distance,task.terminated,task.truncated)
         signals['goal_velocity']=(state[:,0,7:9]*unit(goal_position-state[:,0,:2])).sum(-1)
         signals['step']=torch.ones_like(task.distance)
@@ -56,7 +60,12 @@ class EvaderReward:
         terms=[]
         for index,name in enumerate(self.term_names):
             cfg=self.config['terms'][name]
-            active=(outcome==index+1) if name in EVENT_NAMES else dense
+            if name=='all_pursuers_crashed':
+                active=outcome==8
+            elif name in EVENT_NAMES:
+                active=outcome==index+1
+            else:
+                active=dense
             scale=cfg['scale'] if cfg['enabled'] else 0.
             terms.append(torch.where(active,signals[name]*scale,torch.zeros_like(task.distance)))
         terms=torch.stack(terms,-1)

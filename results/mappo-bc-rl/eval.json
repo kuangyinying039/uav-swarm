@@ -1,14 +1,14 @@
 {
-  "episodes": 4096,
-  "captures": 2818,
-  "capture_rate": 0.68798828125,
-  "static_collisions": 49,
-  "dynamic_collisions": 670,
-  "collision_rate": 0.175537109375,
-  "out_of_bounds": 11,
+  "episodes": 1024,
+  "captures": 687,
+  "capture_rate": 0.6708984375,
+  "static_collisions": 9,
+  "dynamic_collisions": 172,
+  "collision_rate": 0.1767578125,
+  "out_of_bounds": 4,
   "physical_failures": 0,
-  "goals": 186,
-  "timeouts": 362,
+  "goals": 47,
+  "timeouts": 105,
   "ongoing": 0,
   "teacher": "none",
   "perception": "mid360",
@@ -19,5 +19,12 @@
   "checkpoint": "mappo_eval.pt",
   "selection": "best confirmed",
   "best_capture": 0.6845703125,
-  "matched": false
+  "matched": false,
+  "ablation": {
+    "encoder": "hetero",
+    "epn": true,
+    "aeg": true,
+    "safety": true,
+    "from_bc": "/srv/data/projects/kyy/xieton/repro/results/bc-orca-300/bc_orca.pt"
+  }
 }

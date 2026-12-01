@@ -1,4 +1,4 @@
-"""ORCA 教师的独立行为克隆。只采集成功和接近成功的局，不进入 DAgger。
+"""规则教师的独立行为克隆（默认 ORCA，可换 APF 等）。只采集成功和接近成功的局，不进入 DAgger。
 
 接近成功：本局没有捕获，但某架追捕机与逃逸机的最小三维距离不超过 1.5 m。
 标签是刹车前的四维意图。验证误差按水平速度、垂直速度、偏航角速度分开记录。
@@ -25,6 +25,7 @@ NEAR_DISTANCE_M = 1.5
 TRAIN_EPISODES = 300
 BC_EPOCHS = 40
 PLATEAU_EPOCHS = 5
+DEFAULT_OUTPUT = Path("/srv/data/projects/kyy/xieton/repro/results/bc-orca-300")
 
 
 def _set_medium(env) -> None:
@@ -92,7 +93,7 @@ def _consistency(obs: torch.Tensor, command: torch.Tensor, executed: torch.Tenso
         "shield_changed_label_rate": float((changed.float() * weight).sum().div(weight.sum().clamp_min(1.0)).item()),
         "observation_dim": int(obs.shape[-1]),
         "action": ["vx", "vy", "vz", "yaw_rate"],
-        "label": "pre-brake ORCA intent; the shield is applied only at execution",
+        "label": "pre-brake teacher intent; the shield is applied only at execution",
     }
 
 
@@ -286,20 +287,31 @@ def _fly(env, command_fn, episodes: int, seed: int, label: str) -> dict:
 
 
 def main() -> None:
-    output = Path("/srv/data/projects/kyy/xieton/repro/results/bc-orca-300")
-    app, env = _build(100, 1000, output, "mid360", "one_side")
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--teacher", choices=("orca", "apf", "frpn", "cbf", "mpc"), default="orca")
+    parser.add_argument("--encoder", choices=("hetero", "flat"), default="hetero")
+    parser.add_argument("--seed", type=int, default=1000)
+    parser.add_argument("--episodes", type=int, default=100, help="parallel env width used while collecting")
+    args = parser.parse_args()
+    output = args.output
+    # Keep historical ORCA artifact name; other teachers use bc_<teacher>.pt.
+    ckpt_name = "bc_orca.pt" if args.teacher == "orca" else f"bc_{args.teacher}.pt"
+    app, env = _build(args.episodes, args.seed, output, "mid360", "one_side")
     try:
         _set_medium(env)
         device = env.device
         state = env.state()
         forecaster = BatchEPN(env.n, 3, device)
-        teacher = PursuerGuidance("orca", env.n, device)
+        teacher = PursuerGuidance(args.teacher, env.n, device)
 
         def observe(state, progress):
             return graph_observation(state, env, forecaster.observe(state, progress, *radar_track(env)))
 
         gathered = collect(env, teacher, forecaster, observe, TRAIN_EPISODES)
-        actor = Actor(gathered["train"][0].shape[-1], 4).to(device)
+        actor = Actor(gathered["train"][0].shape[-1], 4, encoder=args.encoder).to(device)
         history = fit(actor, gathered["train"], gathered["val"])
         final = {
             "train": _dataset_errors(actor, *gathered["train"][:3]),
@@ -311,11 +323,12 @@ def main() -> None:
             {
                 "actor": actor.state_dict(),
                 "epn": forecaster.net.state_dict(),
-                "teacher": "orca",
+                "teacher": args.teacher,
+                "encoder": args.encoder,
             },
-            output / "bc_orca.pt",
+            output / ckpt_name,
         )
-        print("[bc] checkpoint saved, student closed loop", flush=True)
+        print(f"[bc] checkpoint saved teacher={args.teacher} path={output / ckpt_name}", flush=True)
         forecaster.reset(torch.arange(env.n, device=device))
 
         def student_command(state):
@@ -334,7 +347,7 @@ def main() -> None:
 
         reference = _fly(env, teacher_command, 100, 2_000_000, "teacher")
         report = {
-            "teacher": "orca",
+            "teacher": args.teacher,
             "stage": "behavior_cloning",
             "dagger": False,
             "evader": "medium 1.46 m/s horizontal, 0.84 m/s vertical",
@@ -361,9 +374,10 @@ def main() -> None:
                 "actor": actor.state_dict(),
                 "epn": forecaster.net.state_dict(),
                 "preprocess": report["preprocess"],
-                "teacher": "orca",
+                "teacher": args.teacher,
+                "encoder": args.encoder,
             },
-            output / "bc_orca.pt",
+            output / ckpt_name,
         )
         (output / "bc_report.json").write_text(json.dumps(report, indent=2))
         print(f"[bc] wrote {output / 'bc_report.json'}", flush=True)

@@ -4,8 +4,9 @@ from pathlib import Path
 
 DEFAULT=Path(__file__).resolve().parents[1]/'config/environment.json'
 TERM_NAMES=('captured','static_collision','dynamic_collision','out_of_bounds','physical_failure',
-            'success','timeout','progress','goal_velocity','step','stall')
+            'success','timeout','all_pursuers_crashed','progress','goal_velocity','step','stall')
 EVENT_NAMES=TERM_NAMES[:7]
+TERMINATE_ON_NAMES=(*EVENT_NAMES[:-1],'all_pursuers_crashed')
 
 def keys(value,expected,label):
     if not isinstance(value,dict) or set(value)!=set(expected):raise ValueError(f'Invalid keys in {label}')
@@ -32,7 +33,7 @@ def load_settings(source=None):
     if t['type']!='peg_evader':raise ValueError('Only peg_evader task is implemented')
     number(t['goal_radius'],'goal_radius',minimum=0,strict=True)
     positive_integer(t['max_episode_steps'],'max_episode_steps')
-    keys(t['terminate_on'],EVENT_NAMES[:-1],'terminate_on')
+    keys(t['terminate_on'],TERMINATE_ON_NAMES,'terminate_on')
     if any(type(v) is not bool for v in t['terminate_on'].values()):raise ValueError('terminate_on values must be bool')
     q=t['physical_failure'];keys(q,('min_height','max_height','max_horizontal_speed'),'physical_failure')
     for k,v in q.items():number(v,k,minimum=0)
