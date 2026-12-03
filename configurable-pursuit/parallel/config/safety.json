@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "notes": "Primary PEG path uses shield_velocity (radar5). Braking numbers are engineering hypotheses pending flight tests.",
+  "decision_dt": 0.2,
+  "physics_dt": 0.02,
+  "max_decision_steps": 320,
+  "max_episode_steps": 3200,
+  "pursuer_horizontal_m_s": 1.48,
+  "pursuer_vertical_m_s": 0.8,
+  "max_yaw_rate_rad_s": 1.4,
+  "body_radius_m": 0.3,
+  "body_contact_m": 0.6,
+  "min_altitude_m": 1.0,
+  "max_altitude_m": 12.0,
+  "brake_accel_m_s2": 2.5,
+  "response_time_s": 0.35,
+  "safety_buffer_m": 0.25,
+  "halfspace_iterations": 4,
+  "column_clear_iterations": 4,
+  "peer_clear_iterations": 3,
+  "boundary_half_extent_x_m": 10.5,
+  "boundary_half_extent_y_m": 13.0,
+  "legacy_safety_controller": {
+    "braking_acceleration": 1.5,
+    "lag_seconds": 0.25,
+    "boundary_margin": 0.25,
+    "hard_static_margin": 0.1,
+    "escape_seconds": 2.0,
+    "escape_speed": 0.6,
+    "cyclic_iterations": 12
+  }
+}

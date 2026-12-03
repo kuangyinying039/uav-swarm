@@ -13,6 +13,7 @@ import torch
 from parallel.env.buildings import building_delta, building_repulsion
 from parallel.env.geometry import segment_clearance
 from parallel.env.mid360 import sensed_target
+from parallel.env.safety_config import load_safety_params
 from parallel.env.safety_types import SafetyResult, build_safety_result
 from parallel.env.radar5_contract import (
     BODY_CONTACT,
@@ -23,18 +24,25 @@ from parallel.env.radar5_contract import (
     PURSUER_VERTICAL,
     body_yaw,
 )
+from parallel.env.velocity_shield import (
+    ShieldGeometry,
+    clip_speed,
+    shield_velocity_from_geometry,
+)
 from parallel.examples.classical import cbf_qp, mpc_velocity as receding_mpc, orca_velocity
 from parallel.training.mappo import evader_world_velocity
 
+_SAFETY = load_safety_params()
+
 INFLUENCE = 3.0
-DECISION_DT = 0.2
-MIN_ALTITUDE = 1.0
-MAX_ALTITUDE = 12.0
+DECISION_DT = _SAFETY.decision_dt
+MIN_ALTITUDE = _SAFETY.min_altitude
+MAX_ALTITUDE = _SAFETY.max_altitude
 DODGE_RANGE = 1.6
 PEER_PUSH = 0.8
-BRAKE_ACCEL = 2.5
-RESPONSE_TIME = 0.35
-SAFETY_BUFFER = 0.25
+BRAKE_ACCEL = _SAFETY.brake_accel
+RESPONSE_TIME = _SAFETY.response_time
+SAFETY_BUFFER = _SAFETY.safety_buffer
 
 
 def _unit(vector: torch.Tensor) -> torch.Tensor:
@@ -58,20 +66,6 @@ def keep_in_band(velocity: torch.Tensor, height: torch.Tensor, limit: float) -> 
     vertical = torch.where(height < 2.0, vertical.clamp(min=0.7), vertical)
     vertical = torch.where(height > 10.0, vertical.clamp(max=-0.7), vertical)
     limited[..., 2] = vertical.clamp(-limit, limit)
-    return limited
-
-
-def clip_speed(velocity: torch.Tensor, horizontal, vertical) -> torch.Tensor:
-    limited = velocity.clone()
-    speed = torch.linalg.vector_norm(limited[..., :2], dim=-1, keepdim=True)
-    cap = horizontal if torch.is_tensor(horizontal) else speed.new_tensor(float(horizontal))
-    while cap.ndim < speed.ndim:
-        cap = cap.unsqueeze(-1)
-    up = vertical if torch.is_tensor(vertical) else limited.new_tensor(float(vertical))
-    while up.ndim < limited[..., 2].ndim:
-        up = up.unsqueeze(-1)
-    limited[..., :2] = limited[..., :2] * torch.clamp(cap / speed.clamp_min(1e-6), max=1.0)
-    limited[..., 2] = limited[..., 2].clamp(-up, up)
     return limited
 
 
@@ -121,129 +115,41 @@ def _intent_cylinders(env, points: torch.Tensor):
     return centers, radii, motion, valid
 
 
+def _shield_geometry_from_env(env, points: torch.Tensor) -> ShieldGeometry:
+    centers, radii, motion, valid = _brake_cylinders(env, points.shape[1])
+    # sensed_cylinders returns [N, P, K, 2]; map fallback returns [N, K, 2] then unsqueezed in _brake_cylinders
+    if centers.ndim == 3:
+        centers = centers.unsqueeze(1).expand(-1, points.shape[1], -1, -1)
+        radii = radii.unsqueeze(1).expand(-1, points.shape[1], -1)
+        motion = motion.unsqueeze(1).expand(-1, points.shape[1], -1, -1)
+        if valid is not None:
+            valid = valid.unsqueeze(1).expand(-1, points.shape[1], -1)
+    return ShieldGeometry(
+        cylinder_xy=centers[..., :2] if centers.shape[-1] > 2 else centers,
+        cylinder_radius=radii,
+        cylinder_motion_xy=motion[..., :2] if motion.shape[-1] > 2 else motion,
+        cylinder_valid=valid,
+        half_extent_x=float(env.rules.cfg["boundary_half_extent_x"]),
+        half_extent_y=float(env.rules.cfg["boundary_half_extent_y"]),
+        min_altitude=MIN_ALTITUDE,
+        max_altitude=MAX_ALTITUDE,
+    )
+
+
 def shield_velocity(velocity: torch.Tensor, points: torch.Tensor, env, *, peers: bool, horizontal, vertical) -> torch.Tensor:
     """半空间刹车预算，再保证这一拍的扫掠不进柱体和队友。
 
-    规则与原先的 project_velocity 相同：允许的靠近速度由刹车距离决定。
-    逃逸机不是约束，捕获接触仍然允许。
+    委托 `velocity_shield.shield_velocity_from_geometry`，与机载/回放共用同一投影。
     """
-    limited = clip_speed(velocity, horizontal, vertical)
-    normals, clearances, offsets = [], [], []
-    centers, radii, motion, valid = _brake_cylinders(env, points.shape[1])
-    if centers.shape[2]:
-        delta = points[:, :, None, :2] - centers
-        radial = torch.linalg.vector_norm(delta, dim=-1).clamp_min(1e-6)
-        outward = delta / radial.unsqueeze(-1)
-        normal = torch.cat((outward, torch.zeros_like(points[:, :, None, 2:3]).expand(*outward.shape[:3], 1)), dim=-1)
-        clearance = radial - radii - BODY_RADIUS
-        if valid is not None:
-            clearance = torch.where(valid, clearance, torch.full_like(clearance, 1.0e3))
-        normals.append(normal)
-        clearances.append(clearance)
-        offsets.append((outward * motion).sum(-1))
-    half_x = float(env.rules.cfg["boundary_half_extent_x"])
-    half_y = float(env.rules.cfg["boundary_half_extent_y"])
-    wall = (
-        ((1.0, 0.0, 0.0), points[..., 0] + half_x - BODY_RADIUS),
-        ((-1.0, 0.0, 0.0), half_x - BODY_RADIUS - points[..., 0]),
-        ((0.0, 1.0, 0.0), points[..., 1] + half_y - BODY_RADIUS),
-        ((0.0, -1.0, 0.0), half_y - BODY_RADIUS - points[..., 1]),
-        ((0.0, 0.0, 1.0), points[..., 2] - MIN_ALTITUDE),
-        ((0.0, 0.0, -1.0), MAX_ALTITUDE - points[..., 2]),
+    return shield_velocity_from_geometry(
+        velocity,
+        points,
+        _shield_geometry_from_env(env, points),
+        peers=peers,
+        horizontal=horizontal,
+        vertical=vertical,
+        params=_SAFETY,
     )
-    for direction, gap in wall:
-        normals.append(points.new_tensor(direction).view(1, 1, 1, 3).expand(*points.shape[:2], 1, 3))
-        clearances.append(gap.unsqueeze(-1))
-        offsets.append(torch.zeros_like(gap).unsqueeze(-1))
-    if peers and points.shape[1] > 1:
-        delta = points[:, :, None, :] - points[:, None, :, :]
-        distance = torch.linalg.vector_norm(delta, dim=-1).clamp_min(1e-6)
-        normal = delta / distance.unsqueeze(-1)
-        eye = torch.eye(points.shape[1], device=points.device, dtype=torch.bool)
-        normals.append(normal)
-        clearances.append(torch.where(eye, torch.full_like(distance, 10.0), distance - BODY_CONTACT))
-        offsets.append(torch.zeros_like(distance))
-    if normals:
-        normal = torch.cat(normals, dim=2)
-        clearance = torch.cat(clearances, dim=2)
-        offset = torch.cat(offsets, dim=2)
-        delay = RESPONSE_TIME + DECISION_DT
-        gap = (clearance - SAFETY_BUFFER).clamp(min=0.0)
-        allowed = torch.sqrt((BRAKE_ACCEL * delay) ** 2 + 2.0 * BRAKE_ACCEL * gap) - BRAKE_ACCEL * delay
-        push = ((SAFETY_BUFFER - clearance).clamp(min=0.0) / delay).clamp(max=0.3)
-        lower = offset - allowed + push
-        for _ in range(4):
-            closing = (normal * limited[:, :, None, :]).sum(-1)
-            violation = (lower - closing).clamp(min=0.0)
-            limited = limited + (violation.unsqueeze(-1) * normal).sum(2)
-            limited = clip_speed(limited, horizontal, vertical)
-    limited = _clear_columns(limited, points, centers, radii, valid, horizontal, vertical)
-    if peers:
-        limited = _clear_peers(limited, points, horizontal, vertical)
-    limited = _stay_inside(limited, points, env)
-    return clip_speed(limited, horizontal, vertical)
-
-
-def _stay_inside(velocity, points, env):
-    """柱体修正不能把飞机推出边界。"""
-    half_x = float(env.rules.cfg["boundary_half_extent_x"]) - BODY_RADIUS - SAFETY_BUFFER
-    half_y = float(env.rules.cfg["boundary_half_extent_y"]) - BODY_RADIUS - SAFETY_BUFFER
-    limited = velocity.clone()
-    end = points + limited * DECISION_DT
-    for index, low, high in ((0, -half_x, half_x), (1, -half_y, half_y), (2, MIN_ALTITUDE + SAFETY_BUFFER, MAX_ALTITUDE - SAFETY_BUFFER)):
-        over = end[..., index] - high
-        under = low - end[..., index]
-        limited[..., index] = torch.where(over > 0, (high - points[..., index]) / DECISION_DT, limited[..., index])
-        limited[..., index] = torch.where(under > 0, (low - points[..., index]) / DECISION_DT, limited[..., index])
-    return limited
-
-
-def _clear_columns(velocity, points, centers, radii, valid, horizontal, vertical):
-    if centers.shape[2] == 0:
-        return velocity
-    limited = velocity
-    for _ in range(4):
-        end = points + limited * DECISION_DT
-        gap = segment_clearance(
-            points[:, :, None, :2] - centers,
-            end[:, :, None, :2] - centers,
-            radii + BODY_RADIUS,
-        )
-        if valid is not None:
-            gap = gap.masked_fill(~valid, float("inf"))
-        worst = gap.argmin(dim=-1)
-        gap_n = gap.gather(-1, worst.unsqueeze(-1)).squeeze(-1)
-        if bool((gap_n >= SAFETY_BUFFER).all()):
-            break
-        chosen = centers.gather(2, worst.unsqueeze(-1).unsqueeze(-1).expand(*worst.shape, 1, 2)).squeeze(2)
-        outward = _unit(torch.cat((points[..., :2] - chosen, torch.zeros_like(points[..., 2:3])), dim=-1))
-        inward = (limited * outward).sum(-1, keepdim=True)
-        limited = limited - inward.clamp(max=0.0) * outward
-        limited = limited + ((SAFETY_BUFFER - gap_n).clamp(min=0.0) / DECISION_DT).unsqueeze(-1) * outward
-        limited = clip_speed(limited, horizontal, vertical)
-    return limited
-
-
-def _clear_peers(velocity, points, horizontal, vertical):
-    limited = velocity
-    count = points.shape[1]
-    eye = torch.eye(count, device=points.device, dtype=torch.bool)
-    for _ in range(3):
-        delta = points[:, :, None, :] - points[:, None, :, :]
-        moved = delta[..., :2] + (limited[:, :, None, :2] - limited[:, None, :, :2]) * DECISION_DT
-        gap = segment_clearance(delta[..., :2], moved, BODY_CONTACT)
-        gap = gap.masked_fill(eye, float("inf"))
-        worst = gap.argmin(dim=-1)
-        gap_n = gap.gather(-1, worst.unsqueeze(-1)).squeeze(-1)
-        if bool((gap_n >= SAFETY_BUFFER).all()):
-            break
-        chosen = delta.gather(2, worst.view(*worst.shape, 1, 1).expand(*worst.shape, 1, 3)).squeeze(2)
-        outward = _unit(chosen)
-        inward = (limited * outward).sum(-1, keepdim=True)
-        limited = limited - inward.clamp(max=0.0) * outward
-        limited = limited + ((SAFETY_BUFFER - gap_n).clamp(min=0.0) / DECISION_DT).unsqueeze(-1) * outward
-        limited = clip_speed(limited, horizontal, vertical)
-    return limited
 
 
 def pursuer_clearances(env, points: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

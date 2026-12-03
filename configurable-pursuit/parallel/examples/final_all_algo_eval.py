@@ -311,6 +311,8 @@ def _write_tables(report: dict, output: Path) -> None:
         "",
         f"- episodes/level/method: **{report['episodes']}**",
         f"- seed_start: `{report['seed_start']}`",
+        f"- max_decision_steps: `{report.get('max_decision_steps', '—')}`",
+        f"- max_episode_steps: `{report.get('max_episode_steps', '—')}`",
         f"- perception: `{report.get('perception', 'mid360')}`",
         f"- formation: `{report.get('formation', 'one_side')}`",
         "",
@@ -338,6 +340,12 @@ def main():
     parser.add_argument("--levels", nargs="+", default=["medium", "hard", "severe"])
     parser.add_argument("--methods", nargs="+", default=[*CLASSICAL, *LEARNED])
     parser.add_argument("--env-width", type=int, default=100, help="并行环境数；局数必须整除该宽度")
+    parser.add_argument(
+        "--max-decision-steps",
+        type=int,
+        default=None,
+        help="最大决策步数（0.2s/步）；换算为物理步 max_episode_steps=steps*substeps。默认沿用环境配置（通常 320）",
+    )
     parser.add_argument("--perception", choices=("truth", "mid360"), default="mid360")
     parser.add_argument("--formation", choices=("stratified", "one_side"), default="one_side")
     parser.add_argument("--bc-checkpoint", type=Path, default=DEFAULT_CHECKPOINTS["bc_orca"])
@@ -351,6 +359,8 @@ def main():
         parser.error("--episodes must be 1..1024")
     if args.episodes % args.env_width != 0:
         parser.error(f"--episodes ({args.episodes}) must be a multiple of --env-width ({args.env_width})")
+    if args.max_decision_steps is not None and args.max_decision_steps < 1:
+        parser.error("--max-decision-steps must be positive")
     checkpoints = {
         "bc_orca": args.bc_checkpoint,
         "mappo": args.mappo_checkpoint,
@@ -363,6 +373,11 @@ def main():
         if name in ALL_LEARNED and not checkpoints[name].is_file():
             parser.error(f"missing checkpoint for {name}: {checkpoints[name]}")
 
+    # free_3d 评测 dt=0.02s，决策周期 0.2s → 10 物理子步/决策
+    max_episode_steps = None
+    if args.max_decision_steps is not None:
+        max_episode_steps = int(args.max_decision_steps) * physics_substeps(0.02)
+
     args.output.mkdir(parents=True, exist_ok=False)
     app, env = _build(
         args.env_width,
@@ -370,6 +385,14 @@ def main():
         args.output / "_env",
         None if args.perception == "truth" else "mid360",
         None if args.formation == "stratified" else args.formation,
+        max_episode_steps=max_episode_steps,
+    )
+    actual_max_steps = int(env.rules.settings["task"]["max_episode_steps"])
+    actual_decision_steps = actual_max_steps // physics_substeps(float(env.rules.settings["simulation"]["dt"]))
+    print(
+        f"[final] max_episode_steps={actual_max_steps} "
+        f"(~{actual_decision_steps} decision steps @ dt={env.rules.settings['simulation']['dt']})",
+        flush=True,
     )
     seeds = list(range(args.seed, args.seed + args.episodes))
     device = env.device
@@ -386,6 +409,8 @@ def main():
             "seed_start": args.seed,
             "env_width": args.env_width,
             "decision_dt": 0.2,
+            "max_decision_steps": actual_decision_steps,
+            "max_episode_steps": actual_max_steps,
             "capture_step": "one 0.2 s decision; mean_capture_steps counts decisions until capture",
             "flight_mode": "free_3d",
             "capture": "3D swept contact between the evader and any living pursuer",

@@ -27,7 +27,14 @@ def _settings():
     return _radar5_settings()
 
 
-def _build(episodes: int, seed: int, output: Path, perception: str | None, formation: str | None):
+def _build(
+    episodes: int,
+    seed: int,
+    output: Path,
+    perception: str | None,
+    formation: str | None,
+    max_episode_steps: int | None = None,
+):
     from omegaconf import OmegaConf
     from omni_drones import init_simulation_app
     from parallel.env.config_loader import configure_isaac_app, load_visualization
@@ -38,6 +45,8 @@ def _build(episodes: int, seed: int, output: Path, perception: str | None, forma
     source = resolve_source(None)
     select_source(source)
     settings = _settings()
+    if max_episode_steps is not None:
+        settings["task"]["max_episode_steps"] = int(max_episode_steps)
     visualization = load_visualization()
     visualization["enabled"] = False
     cfg = OmegaConf.load(source / "examples/demo.yaml")
@@ -52,6 +61,7 @@ def _build(episodes: int, seed: int, output: Path, perception: str | None, forma
     env = ParallelEnv(
         cfg,
         range(seed, seed + episodes),
+        max_steps=max_episode_steps,
         visualize=False,
         environment_config=settings,
         pursuer_config=load_config()[0],

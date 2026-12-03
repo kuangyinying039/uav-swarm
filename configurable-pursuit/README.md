@@ -35,7 +35,11 @@ source ./activate.sh
 | `parallel/env/` | 场景、物理、MID-360、奖励、安全层 |
 | `parallel/training/` | hetero、EPN、AEG、MAPPO、MATD3 |
 | `parallel/examples/` | 自检、演示、BC、规则基线、终评 |
+| `parallel/tools/` | 策略导出（TorchScript）等 |
+| `ros2_bridge/` | 单机 PX4 Offboard 准备（Isaac-free） |
 | `parallel/strategies/` | 规则追捕策略 |
+
+Sim2Real（320 决策步 / 单机）说明见仓库 [`docs/SIM2REAL_SINGLE_UAV.md`](../docs/SIM2REAL_SINGLE_UAV.md)。
 
 ## 配置要点
 

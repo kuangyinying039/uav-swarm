@@ -1,0 +1,48 @@
+{
+  "checkpoint": "/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl/mappo_eval.pt",
+  "obs_dim": 64,
+  "action": "vx_vy_vz_yaw_rate",
+  "limits": {
+    "horizontal_m_s": 1.48,
+    "vertical_m_s": 0.8,
+    "yaw_rate_rad_s": 1.4
+  },
+  "torchscript": "/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl/export/policy_mean_command.ts",
+  "observation_layout": {
+    "obs_dim": 64,
+    "n_pursuers_trained": 3,
+    "slices": {
+      "self": {
+        "start": 0,
+        "stop": 10,
+        "width": 10
+      },
+      "target": {
+        "start": 10,
+        "stop": 32,
+        "width": 22
+      },
+      "peer": {
+        "start": 32,
+        "stop": 46,
+        "width": 7
+      },
+      "obstacle": {
+        "start": 46,
+        "stop": 64,
+        "width": 6
+      }
+    },
+    "single_uav_peers": "zero-filled invalid peers (alive=0)",
+    "decision_dt": 0.2,
+    "max_decision_steps": 320
+  },
+  "safety": {
+    "max_decision_steps": 320,
+    "decision_dt": 0.2,
+    "note": "Always run velocity_shield / apply_shield_command after this policy; never send raw output to motors."
+  },
+  "trace_l2": 0.0,
+  "epn_in_checkpoint": true,
+  "onnx_error": "OnnxExporterError('Module onnx is not installed!')"
+}

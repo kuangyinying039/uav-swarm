@@ -45,6 +45,10 @@ configurable-pursuit/runtime/
 !results/bc-apf-300/bc_apf.pt
 !results/**/mappo_eval.pt
 !results/**/matd3_eval.pt
+# Sim2Real / SITL onboard export (TorchScript + CPU actor)
+!results/**/export/
+!results/**/export/**
+!results/**/*.ts
 
 # Backups & local scratch
 *.bak

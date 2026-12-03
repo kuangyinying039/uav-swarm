@@ -13,6 +13,12 @@ def unit(x):
 
 
 class SafetyController:
+    """Legacy planar wrapper path. Prefer radar5 `velocity_shield` for PEG/sim2real.
+
+    Class defaults are overwritten from safety.json `legacy_safety_controller`
+    so documentation and code share one source of truth.
+    """
+
     braking_acceleration = 1.5
     lag_seconds = .25
     boundary_margin = .25
@@ -21,6 +27,18 @@ class SafetyController:
     hard_static_margin = .1
 
     def __init__(self, n, device, dtype, *, count=3, static_count=16, radius=.3, north_boundary=10., dt=None, speed_limit=None):
+        try:
+            from parallel.env.safety_config import load_safety_params
+
+            legacy = load_safety_params().legacy
+            self.braking_acceleration = float(legacy.get("braking_acceleration", self.braking_acceleration))
+            self.lag_seconds = float(legacy.get("lag_seconds", self.lag_seconds))
+            self.boundary_margin = float(legacy.get("boundary_margin", self.boundary_margin))
+            self.escape_seconds = float(legacy.get("escape_seconds", self.escape_seconds))
+            self.escape_speed = float(legacy.get("escape_speed", self.escape_speed))
+            self.hard_static_margin = float(legacy.get("hard_static_margin", self.hard_static_margin))
+        except Exception:
+            pass
         if dt is None:
             from parallel.env.config_loader import load_settings
             dt=load_settings()['simulation']['dt']
