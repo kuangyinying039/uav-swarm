@@ -185,11 +185,16 @@ class SingleUAVPolicyLoop:
 
 
 def dry_run_demo(steps: int = 25) -> list[dict]:
-    """No ROS required: hold timing smoke test with zeros obs/policy checkpoint optional."""
-    # Use a zero policy via temporary Actor-less path: monkey by constructing loop only if ckpt exists
-    ckpt = Path("/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl/mappo_eval.pt")
-    ts = Path("/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl/export/policy_mean_command.ts")
-    loop = SingleUAVPolicyLoop(checkpoint=ckpt if ckpt.is_file() else None, torchscript=ts if ts.is_file() else None)
+    """No ROS required: hold timing smoke test against repo-relative export weights."""
+    from ros2_bridge.paths import resolve_policy_assets
+
+    ckpt, ts = resolve_policy_assets()
+    if ckpt is None and ts is None:
+        raise FileNotFoundError(
+            "No MAPPO export found. Expected results/mappo-bc-rl/export/policy_mean_command.ts "
+            "(or mappo_eval.pt) under the uav-swarm repo root. Run git pull on the VM."
+        )
+    loop = SingleUAVPolicyLoop(checkpoint=ckpt, torchscript=ts)
     ego = EgoState(
         xyz_enu=torch.tensor([0.0, 0.0, 5.0]),
         vel_enu=torch.zeros(3),

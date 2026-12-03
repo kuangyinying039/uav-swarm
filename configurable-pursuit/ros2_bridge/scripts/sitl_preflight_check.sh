@@ -26,12 +26,14 @@ python -m ros2_bridge.policy_offboard_node --dry-run-fsm
 echo "[preflight] fake target dry-run"
 python -m ros2_bridge.fake_target_node --dry-run --dry-run-seconds 1 --rate-hz 10
 
-TS="${SAGE_TORCHSCRIPT:-/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl/export/policy_mean_command.ts}"
-if [[ -f "$TS" ]]; then
-  echo "[preflight] policy hold dry-run (torchscript present)"
+REPO_ROOT="$(cd "$ROOT/.." && pwd)"
+TS="${SAGE_TORCHSCRIPT:-$REPO_ROOT/results/mappo-bc-rl/export/policy_mean_command.ts}"
+CKPT="${SAGE_CHECKPOINT:-$REPO_ROOT/results/mappo-bc-rl/mappo_eval.pt}"
+if [[ -f "$TS" || -f "$CKPT" ]]; then
+  echo "[preflight] policy hold dry-run (weights under $REPO_ROOT/results/mappo-bc-rl)"
   python -m ros2_bridge.policy_offboard_node --dry-run --dry-run-steps 12
 else
-  echo "[preflight] WARN: no torchscript at $TS (skip policy dry-run)"
+  echo "[preflight] WARN: missing $TS and $CKPT (skip policy dry-run; git pull export/)"
 fi
 
 echo "[preflight] OK — next: start PX4 SITL + XRCE, then see docs/SITL_CHECKLIST.md"

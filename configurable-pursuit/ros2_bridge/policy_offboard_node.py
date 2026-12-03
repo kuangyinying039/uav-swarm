@@ -318,15 +318,17 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="policy hold-loop smoke test")
     parser.add_argument("--dry-run-fsm", action="store_true", help="FSM handshake smoke test (no ROS)")
     parser.add_argument("--dry-run-steps", type=int, default=25)
+    from ros2_bridge.paths import default_checkpoint, default_torchscript
+
     parser.add_argument(
         "--checkpoint",
         type=Path,
-        default=Path("/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl/mappo_eval.pt"),
+        default=default_checkpoint(),
     )
     parser.add_argument(
         "--torchscript",
         type=Path,
-        default=Path("/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl/export/policy_mean_command.ts"),
+        default=default_torchscript(),
     )
     parser.add_argument("--rate-hz", type=float, default=50.0)
     parser.add_argument("--auto-start", action="store_true", help="automatically start PRESTREAM→ARM sequence")
