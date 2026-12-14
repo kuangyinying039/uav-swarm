@@ -101,6 +101,7 @@ def run_ros(cfg: FakeSceneConfig, rate_hz: float) -> None:
     try:
         import rclpy
         from rclpy.node import Node
+        from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
         from std_msgs.msg import Float32MultiArray
     except ImportError as exc:
         raise SystemExit("rclpy required unless --dry-run") from exc
@@ -112,6 +113,15 @@ def run_ros(cfg: FakeSceneConfig, rate_hz: float) -> None:
 
     from ros2_bridge.frames import ned_odometry_to_enu_pose
 
+    # Match PX4 uxrce_dds BEST_EFFORT + TRANSIENT_LOCAL; default depth-10
+    # RELIABLE subscriptions are incompatible and receive nothing.
+    px4_qos = QoSProfile(
+        reliability=ReliabilityPolicy.BEST_EFFORT,
+        durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        history=HistoryPolicy.KEEP_LAST,
+        depth=1,
+    )
+
     class FakeTargetNode(Node):
         def __init__(self):
             super().__init__("sage_fake_target")
@@ -120,7 +130,9 @@ def run_ros(cfg: FakeSceneConfig, rate_hz: float) -> None:
             self.pub_track = self.create_publisher(Float32MultiArray, "/sage/target_track", 10)
             self.pub_obs = self.create_publisher(Float32MultiArray, "/sage/obstacle_slots", 10)
             if VehicleOdometry is not None:
-                self.create_subscription(VehicleOdometry, "/fmu/out/vehicle_odometry", self._on_odom, 10)
+                self.create_subscription(
+                    VehicleOdometry, "/fmu/out/vehicle_odometry", self._on_odom, px4_qos
+                )
             self.create_timer(1.0 / rate_hz, self._on_timer)
             self.get_logger().info(
                 f"fake target mode={cfg.mode} ahead={cfg.ahead_m} h={cfg.height_m} "

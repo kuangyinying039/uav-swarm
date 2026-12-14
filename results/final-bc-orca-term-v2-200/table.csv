@@ -1,0 +1,4 @@
+level,method,episodes,captures,capture_rate,goals,goal_rate,timeouts,timeout_rate,static_collisions,dynamic_collisions,evader_collisions,collision_rate,pursuer_obstacle_collision_rate,peer_collision_rate,mean_capture_steps,mean_capture_seconds,out_of_bounds,physical_failures,all_pursuers_crashed,safety_completion_rate,seconds
+medium,bc_orca,200,134,0.67,30,0.15,34,0.17,0,2,2,0.01,0.175,0.0,61.477612224977406,12.201492252634532,0,0,0,0.605,242.35710525512695
+hard,bc_orca,200,132,0.66,27,0.135,34,0.17,1,4,5,0.025,0.145,0.01,71.08333295764345,14.120908477089621,2,0,0,0.62,224.55445671081543
+severe,bc_orca,200,95,0.475,85,0.425,12,0.06,0,3,3,0.015,0.17,0.0,70.50526215402704,14.01157804790296,5,0,0,0.425,180.75081372261047

@@ -128,6 +128,27 @@ class SafetyContractTests(unittest.TestCase):
         peer = obs[0, 32:46]
         self.assertTrue(bool((peer == 0).all()))
 
+    def test_peer_slots_pack_nearest_alive(self):
+        from parallel.env.perception_protocol import PeerSlot, pack_peer_slots
+
+        peers = [
+            PeerSlot(
+                relative_xyz=torch.tensor([10.0, 0.0, 0.0]),
+                velocity_xyz=torch.tensor([0.5, 0.0, 0.0]),
+                alive=True,
+            ),
+            PeerSlot(
+                relative_xyz=torch.tensor([2.0, 0.0, 0.0]),
+                velocity_xyz=torch.tensor([0.0, 0.3, 0.0]),
+                alive=True,
+            ),
+        ]
+        block = pack_peer_slots(peers, batch=1, device=torch.device("cpu"), dtype=torch.float32)
+        self.assertEqual(tuple(block.shape), (1, 14))
+        # nearest peer (2 m east) first; POS_SCALE x=20 → 2/20=0.1
+        self.assertTrue(math.isclose(float(block[0, 0]), 0.1, rel_tol=1e-5))
+        self.assertTrue(math.isclose(float(block[0, 6]), 1.0))
+
 
 if __name__ == "__main__":
     unittest.main()

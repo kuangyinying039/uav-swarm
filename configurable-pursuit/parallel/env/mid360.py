@@ -71,91 +71,6 @@ def cylinders_block(start: np.ndarray, end: np.ndarray, cylinders: list[tuple[fl
     return False
 
 
-def geometric_visible(origin: np.ndarray, target: np.ndarray, yaw: float, buildings: list[tuple[float, float, float, float, float]]) -> bool:
-    """距离、机体方位角、俯仰角和建筑遮挡都通过才算看见。"""
-    from parallel.env.buildings import point_inside, segment_blocked
-
-    local = _body_local(np.asarray(target, dtype=float) - np.asarray(origin, dtype=float), yaw)
-    distance = float(np.linalg.norm(local))
-    azimuth = math.degrees(math.atan2(local[1], local[0]))
-    elevation = math.degrees(math.atan2(local[2], max(math.hypot(local[0], local[1]), 1e-12)))
-    if not MIN_RANGE <= distance <= MAX_RANGE:
-        return False
-    if abs(azimuth) > HORIZONTAL_FOV_DEG / 2.0:
-        return False
-    if not VERTICAL_MIN_DEG <= elevation <= VERTICAL_MAX_DEG:
-        return False
-    return not segment_blocked(origin, target, buildings) and not any(point_inside(origin, building) for building in buildings)
-
-
-def one_side_triangle(rng: np.random.Generator, target: np.ndarray, buildings: list[tuple[float, float, float, float, float]], bounds: tuple[float, float]) -> tuple[np.ndarray, np.ndarray]:
-    """三架追捕机放在目标同一侧，三维距离落在 8–10 米，并且开局就被 MID-360 看见。"""
-    radii = np.linspace(FORMATION_MIN + 0.25, FORMATION_MAX - 0.25, 4)
-    angle_offsets = (0.0, -math.pi / 18.0, math.pi / 18.0, -math.pi / 9.0, math.pi / 9.0)
-    half_x, half_y = bounds
-    target = np.asarray(target, dtype=float)
-
-    def candidates(expected_angle: float):
-        for radius in radii:
-            for angle_offset in angle_offsets:
-                angle = expected_angle + angle_offset
-                for dz in (0.0, 0.35, -0.35):
-                    horizontal = math.sqrt(max(radius * radius - dz * dz, 0.0))
-                    point = target + np.array([
-                        horizontal * math.cos(angle),
-                        horizontal * math.sin(angle),
-                        dz,
-                    ])
-                    if abs(point[0]) > half_x - 0.5 or abs(point[1]) > half_y - 0.5:
-                        continue
-                    if not 1.0 <= point[2] <= 12.0:
-                        continue
-                    from parallel.env.buildings import point_inside
-                    if any(point_inside(point, building, CLEARANCE) for building in buildings):
-                        continue
-                    yaw = math.atan2(target[1] - point[1], target[0] - point[0])
-                    if geometric_visible(point, target, yaw, buildings):
-                        yield point
-
-    base_angle = float(rng.uniform(-math.pi, math.pi))
-    anchor = next(iter(candidates(base_angle)), None)
-    if anchor is None:
-        anchor = next(
-            (point for angle in np.linspace(-math.pi, math.pi, 37)[:-1] for point in candidates(float(angle))),
-            None,
-        )
-    if anchor is None:
-        raise RuntimeError("Unable to place a visible one-side triangle")
-    selected = [anchor]
-    anchor_angle = math.atan2(anchor[1] - target[1], anchor[0] - target[0])
-    for offset in (-math.pi / 5.0, math.pi / 5.0):
-        expected = anchor_angle + offset
-        point = next(
-            (
-                candidate
-                for candidate in candidates(expected)
-                if all(np.linalg.norm(candidate - other) >= 2.0 * CLEARANCE for other in selected)
-            ),
-            None,
-        )
-        if point is None:
-            point = next(
-                (
-                    candidate
-                    for angle in np.linspace(expected - math.pi / 8.0, expected + math.pi / 8.0, 17)
-                    for candidate in candidates(float(angle))
-                    if all(np.linalg.norm(candidate - other) >= 2.0 * CLEARANCE for other in selected)
-                ),
-                None,
-            )
-        if point is None:
-            raise RuntimeError("Unable to place the other two vertices of the one-side triangle")
-        selected.append(point)
-    positions = np.asarray(selected, dtype=float)
-    yaws = np.arctan2(target[1] - positions[:, 1], target[0] - positions[:, 0])
-    return positions, yaws
-
-
 def one_side_visible(rng: np.random.Generator, target: np.ndarray, cylinders: list[tuple[float, float, float]], bounds: tuple[float, float], preferred_angle: float | None = None) -> tuple[np.ndarray, np.ndarray]:
     """交接三角：8–10 米、开局看得见，另外两架在锚点左右各 36 度。
 
@@ -265,10 +180,14 @@ def _torch_blocked(start: torch.Tensor, end: torch.Tensor, centers: torch.Tensor
     return (crossing | vertical).any(-1)
 
 
-def geometric_visible_batch(origin: torch.Tensor, target: torch.Tensor, yaw: torch.Tensor, buildings: torch.Tensor) -> torch.Tensor:
-    """origin/yaw [N,P,*]，target [N,3]，buildings [N,B,5]。返回 [N,P]。"""
-    from parallel.env.buildings import prism_blocks
-
+def geometric_visible_batch(
+    origin: torch.Tensor,
+    target: torch.Tensor,
+    yaw: torch.Tensor,
+    centers: torch.Tensor | None = None,
+    radii: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """origin/yaw [N,P,*]，target [N,3]；可选圆柱 centers [N,S,2]、radii [N,S]。返回 [N,P]。"""
     delta = target[:, None, :] - origin
     cosine, sine = yaw.cos(), yaw.sin()
     local_x = cosine * delta[..., 0] + sine * delta[..., 1]
@@ -279,8 +198,12 @@ def geometric_visible_batch(origin: torch.Tensor, target: torch.Tensor, yaw: tor
     elevation = torch.atan2(local_z, torch.hypot(local_x, local_y).clamp_min(1e-6)) * (180.0 / math.pi)
     in_range = (distance >= MIN_RANGE) & (distance <= MAX_RANGE)
     in_fov = (azimuth.abs() <= HORIZONTAL_FOV_DEG / 2.0) & (elevation >= VERTICAL_MIN_DEG) & (elevation <= VERTICAL_MAX_DEG)
-    blocked = prism_blocks(origin, target[:, None, :].expand_as(origin), buildings) if buildings.shape[1] else torch.zeros_like(in_range)
-    return in_range & in_fov & ~blocked
+    visible = in_range & in_fov
+    if centers is not None and radii is not None and centers.shape[1]:
+        visible = visible & ~_torch_blocked(
+            origin, target[:, None, :].expand_as(origin), centers, radii
+        )
+    return visible
 
 
 class Mid360Tracks:
@@ -304,7 +227,7 @@ class Mid360Tracks:
         self.obstacle_valid = torch.zeros(envs, pursuers, 0, dtype=torch.bool, device=device)
         self.obstacle_last = torch.zeros(envs, pursuers, 0, device=device)
 
-    def reset(self, ids: torch.Tensor, state: torch.Tensor, disabled: torch.Tensor, buildings: torch.Tensor, cylinders=None) -> None:
+    def reset(self, ids: torch.Tensor, state: torch.Tensor, disabled: torch.Tensor, cylinders=None) -> None:
         self.time[ids] = 0
         self.steps[ids] = 0
         self.scan[ids] = -1
@@ -315,9 +238,9 @@ class Mid360Tracks:
             self.obstacle_valid[ids] = False
             self.obstacle_velocity[ids] = 0
             self.obstacle_last[ids] = 0
-        self._measure(ids, state, disabled, buildings, opening=True, scan_index=torch.zeros(ids.shape, dtype=torch.long, device=ids.device), cylinders=cylinders)
+        self._measure(ids, state, disabled, opening=True, scan_index=torch.zeros(ids.shape, dtype=torch.long, device=ids.device), cylinders=cylinders)
 
-    def advance(self, state: torch.Tensor, disabled: torch.Tensor, dt: float, buildings: torch.Tensor, cylinders=None) -> None:
+    def advance(self, state: torch.Tensor, disabled: torch.Tensor, dt: float, cylinders=None) -> None:
         active = self.valid & ~disabled
         self.position = torch.where(active.unsqueeze(-1), self.position + self.velocity * dt, self.position)
         if self.obstacle_count:
@@ -330,7 +253,7 @@ class Mid360Tracks:
         fresh = scan != self.scan
         if bool(fresh.any()):
             chosen = fresh.nonzero(as_tuple=False).flatten()
-            self._measure(chosen, state, disabled, buildings, opening=False, scan_index=scan[chosen], cylinders=cylinders)
+            self._measure(chosen, state, disabled, opening=False, scan_index=scan[chosen], cylinders=cylinders)
         age = self.time[:, None] - self.last_measure
         coast = self.valid & (age > TRACK_COAST_S)
         self.velocity = torch.where(coast.unsqueeze(-1), torch.zeros_like(self.velocity), self.velocity)
@@ -341,7 +264,7 @@ class Mid360Tracks:
             self.obstacle_velocity = torch.where(obstacle_coast.unsqueeze(-1), torch.zeros_like(self.obstacle_velocity), self.obstacle_velocity)
             self.obstacle_valid = self.obstacle_valid & (obstacle_age <= TRACK_DROP_S)
 
-    def _measure(self, ids: torch.Tensor, state: torch.Tensor, disabled: torch.Tensor, buildings: torch.Tensor, opening: bool, scan_index: torch.Tensor, cylinders=None) -> None:
+    def _measure(self, ids: torch.Tensor, state: torch.Tensor, disabled: torch.Tensor, opening: bool, scan_index: torch.Tensor, cylinders=None) -> None:
         if not ids.numel():
             return
         from parallel.env.radar5_contract import body_yaw
@@ -349,14 +272,11 @@ class Mid360Tracks:
         origin = state[ids, 1:, :3]
         yaw = body_yaw(state[ids, 1:, 3:7])
         target = state[ids, 0, :3]
-        visible = geometric_visible_batch(origin, target, yaw, buildings[ids])
+        centers = radii = None
         if cylinders is not None:
             centers, radii = cylinders
             centers, radii = centers[ids], radii[ids]
-            if centers.shape[1]:
-                visible = visible & ~_torch_blocked(
-                    origin, target[:, None, :].expand_as(origin), centers, radii
-                )
+        visible = geometric_visible_batch(origin, target, yaw, centers, radii)
         visible = visible & ~disabled[ids]
         if opening:
             detected = visible

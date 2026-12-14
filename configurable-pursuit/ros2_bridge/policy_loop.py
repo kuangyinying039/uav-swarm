@@ -12,7 +12,13 @@ from typing import Callable
 
 import torch
 
-from parallel.env.perception_protocol import OBS_DIM, build_single_agent_obs_from_ego, ObstacleSlot, TargetTrack
+from parallel.env.perception_protocol import (
+    OBS_DIM,
+    ObstacleSlot,
+    PeerSlot,
+    TargetTrack,
+    build_single_agent_obs_from_ego,
+)
 from parallel.env.safety_config import load_safety_params
 from parallel.env.safety_types import SafetyResult
 from parallel.env.velocity_shield import apply_shield_command, geometry_from_tracks
@@ -32,6 +38,7 @@ class EgoState:
 class PerceptionSnapshot:
     track: TargetTrack
     obstacles: list[ObstacleSlot] = field(default_factory=list)
+    peers: list[PeerSlot] = field(default_factory=list)
     stamp_s: float = 0.0
 
 
@@ -109,29 +116,44 @@ class SingleUAVPolicyLoop:
                     world_track=perception.track,
                     obstacle_slots=perception.obstacles,
                     role_index=self.role_index,
+                    peer_slots=perception.peers or None,
                 )
                 if obs.shape[-1] != OBS_DIM:
                     cmd = self._failsafe("bad_obs_dim")
                 else:
                     with torch.no_grad():
                         nominal = self._policy(obs)[0].cpu()
-                    cyl_xy = torch.zeros(1, 0, 2)
-                    cyl_r = torch.zeros(1, 0)
-                    cyl_v = None
+                    # Obstacles + peers as cylinders. Only the ego point is checked
+                    # against arena walls — bundling peer poses into `points` made
+                    # one out-of-bounds teammate mark every vehicle unresolved.
+                    xy: list[torch.Tensor] = []
+                    radii: list[float] = []
+                    valid: list[bool] = []
                     if perception.obstacles:
-                        xy = []
-                        radii = []
-                        valid = []
                         for slot in perception.obstacles[:3]:
-                            # slot.relative_xy is ego - center → center = ego_xy - relative
                             center = ego.xyz_enu[:2] - slot.relative_xy.to(dtype=torch.float32)
                             xy.append(center)
                             radii.append(float(slot.radius_m))
                             valid.append(bool(slot.valid))
-                        if xy:
-                            cyl_xy = torch.stack(xy, dim=0).unsqueeze(0)
-                            cyl_r = torch.tensor([radii], dtype=torch.float32)
-                            cyl_v = torch.tensor([valid], dtype=torch.bool)
+                    peer_r = float(self.params.body_contact) * 0.5
+                    for peer in perception.peers:
+                        if not peer.alive:
+                            continue
+                        peer_xy = (
+                            ego.xyz_enu[:2]
+                            + peer.relative_xyz.to(dtype=torch.float32).reshape(3)[:2]
+                        )
+                        xy.append(peer_xy)
+                        radii.append(peer_r)
+                        valid.append(True)
+                    if xy:
+                        cyl_xy = torch.stack(xy, dim=0).unsqueeze(0)
+                        cyl_r = torch.tensor([radii], dtype=torch.float32)
+                        cyl_v = torch.tensor([valid], dtype=torch.bool)
+                    else:
+                        cyl_xy = torch.zeros(1, 0, 2)
+                        cyl_r = torch.zeros(1, 0)
+                        cyl_v = None
                     geom = geometry_from_tracks(
                         cylinder_xy=cyl_xy,
                         cylinder_radius=cyl_r,

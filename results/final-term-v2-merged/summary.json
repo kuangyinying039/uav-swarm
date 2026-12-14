@@ -1,0 +1,44 @@
+{
+  "methods": {
+    "apf": {
+      "medium": 0.665,
+      "hard": 0.65,
+      "severe": 0.66
+    },
+    "frpn": {
+      "medium": 0.31,
+      "hard": 0.215,
+      "severe": 0.24
+    },
+    "orca": {
+      "medium": 0.77,
+      "hard": 0.735,
+      "severe": 0.555
+    },
+    "cbf": {
+      "medium": 0.65,
+      "hard": 0.655,
+      "severe": 0.525
+    },
+    "mpc": {
+      "medium": 0.52,
+      "hard": 0.725,
+      "severe": 0.52
+    },
+    "mappo": {
+      "medium": 0.78,
+      "hard": 0.765,
+      "severe": 0.79
+    },
+    "matd3": {
+      "medium": 0.66,
+      "hard": 0.68,
+      "severe": 0.565
+    },
+    "bc_orca": {
+      "medium": 0.67,
+      "hard": 0.66,
+      "severe": 0.475
+    }
+  }
+}

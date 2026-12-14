@@ -10,7 +10,6 @@ import math
 
 import torch
 
-from parallel.env.buildings import building_delta, building_repulsion
 from parallel.env.geometry import segment_clearance
 from parallel.env.mid360 import sensed_target
 from parallel.env.safety_config import load_safety_params
@@ -546,10 +545,6 @@ def mpc_velocity(env, previous: torch.Tensor) -> torch.Tensor:
     peer = peer.masked_fill(eye[:, :, None], float("inf"))
     nearest_peer = peer.amin(dim=2).clamp_min(0.45)
     cost = cost + (0.35 * 1.5) / nearest_peer.square()
-    if env.rules.buildings.shape[1]:
-        _, clearance = building_delta(endpoint.reshape(env.n, own_count * sample_count, 3), env.rules.buildings)
-        clearance = clearance.reshape(env.n, own_count, sample_count, -1).amin(-1)
-        cost = cost + 4.0 / clearance.clamp_min(0.2).square()
     if centers.shape[2]:
         swept = []
         for horizon in (DECISION_DT, 0.8, 1.6):

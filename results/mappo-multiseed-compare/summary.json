@@ -1,0 +1,49 @@
+{
+  "rows": [
+    {
+      "label": "seed41-baseline(final-rl-term-v2)",
+      "checkpoint": "/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl/mappo_eval.pt",
+      "medium": 0.78,
+      "hard": 0.765,
+      "severe": 0.79,
+      "avg": 0.7783333333333333,
+      "goal_avg": 0.04666666666666667
+    },
+    {
+      "label": "seed42",
+      "checkpoint": "/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl-seed42/mappo_eval.pt",
+      "medium": 0.75,
+      "hard": 0.79,
+      "severe": 0.62,
+      "avg": 0.7200000000000001,
+      "goal_avg": 0.14166666666666666
+    },
+    {
+      "label": "seed43",
+      "checkpoint": "/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl-seed43/mappo_eval.pt",
+      "medium": 0.78,
+      "hard": 0.755,
+      "severe": 0.75,
+      "avg": 0.7616666666666667,
+      "goal_avg": 0.125
+    },
+    {
+      "label": "seed44",
+      "checkpoint": "/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl-seed44/mappo_eval.pt",
+      "medium": 0.71,
+      "hard": 0.675,
+      "severe": 0.69,
+      "avg": 0.6916666666666668,
+      "goal_avg": 0.1433333333333333
+    },
+    {
+      "label": "paper-pre-rebuild(ref-only)",
+      "checkpoint": "(weights overwritten)",
+      "medium": 0.795,
+      "hard": 0.83,
+      "severe": 0.805,
+      "avg": 0.81,
+      "goal_avg": null
+    }
+  ]
+}

@@ -1,5 +1,4 @@
 """组织场景重置、障碍运动、观测和任务/奖励结算；不包含采样实现。"""
-import copy
 import time
 import numpy as np
 import torch
@@ -34,10 +33,6 @@ class BatchRules:
         self.device, self.dtype = device, dtype
         from parallel.strategies.config import load_config
         self.pursuer_config=load_config(pursuer_config)[0]
-        if formation=='one_side_triangle':
-            scene_config=copy.deepcopy(self.settings['scene'])
-            scene_config['dynamic_obstacles']['count']=0
-            self.settings['scene']=scene_config
         self.scene=Scene(seeds,self.settings['scene'],self.pursuer_config['spawn'],
             device=device,dtype=dtype,reset_motion=self.reset_motion,
             target_height=self.settings['simulation']['target_height'],formation=formation)
@@ -65,7 +60,7 @@ class BatchRules:
     def initial(self,value): self.scene.initial=value
 
     def _bind_scene_tensors(self):
-        for name in ('static','buildings','goal','frame','origin','radii','speed','initial_pos','initial_yaw','initial_velocity'):
+        for name in ('static','goal','frame','origin','radii','speed','initial_pos','initial_yaw','initial_velocity'):
             setattr(self,name,getattr(self.scene,name))
 
     def _load_initial(self,ids=None):

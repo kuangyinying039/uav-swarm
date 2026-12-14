@@ -16,7 +16,7 @@ Topics:
   pub  /fmu/in/vehicle_command
   pub  /sage/offboard_diag          (Float32MultiArray debug)
   sub  /fmu/out/vehicle_odometry
-  sub  /fmu/out/vehicle_status
+  sub  /fmu/out/vehicle_status_v5   (also unversioned vehicle_status)
   sub  /sage/target_track
   sub  /sage/obstacle_slots
 """
@@ -138,11 +138,15 @@ def run_ros_node(
 
             self.pub_mode = self.create_publisher(OffboardControlMode, "/fmu/in/offboard_control_mode", qos)
             self.pub_sp = self.create_publisher(TrajectorySetpoint, "/fmu/in/trajectory_setpoint", qos)
+            # PX4 1.18 appends _vN when MESSAGE_VERSION > 0. This tree publishes
+            # vehicle_command_v1 and vehicle_status_v5; unversioned names stay for older SITL.
             self.pub_cmd = self.create_publisher(VehicleCommand, "/fmu/in/vehicle_command", qos)
+            self.pub_cmd_v1 = self.create_publisher(VehicleCommand, "/fmu/in/vehicle_command_v1", qos)
             self.pub_diag = self.create_publisher(Float32MultiArray, "/sage/offboard_diag", 10)
 
             self.create_subscription(VehicleOdometry, "/fmu/out/vehicle_odometry", self._on_odom, qos)
             self.create_subscription(VehicleStatus, "/fmu/out/vehicle_status", self._on_status, qos)
+            self.create_subscription(VehicleStatus, "/fmu/out/vehicle_status_v5", self._on_status, qos)
             self.create_subscription(Float32MultiArray, "/sage/target_track", self._on_target, 10)
             self.create_subscription(Float32MultiArray, "/sage/obstacle_slots", self._on_obstacles, 10)
 
@@ -222,6 +226,7 @@ def run_ros_node(
             msg.source_component = 1
             msg.from_external = True
             self.pub_cmd.publish(msg)
+            self.pub_cmd_v1.publish(msg)
 
         def _on_timer(self) -> None:
             now = time.time()

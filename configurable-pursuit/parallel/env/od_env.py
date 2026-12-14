@@ -21,7 +21,7 @@ class ParallelEnv:
         self.rules = BatchRules(seeds, self.device, sampler_backend=sampler_backend, flight_mode=flight_mode, environment_config=environment_config, pursuer_config=pursuer_config, formation=formation)
         if perception not in (None, 'mid360'):
             raise ValueError('perception must be mid360 or omitted')
-        self.perception = 'mid360' if formation == 'one_side_triangle' or perception == 'mid360' else None
+        self.perception = 'mid360' if perception == 'mid360' else None
         self.mid360 = Mid360Tracks(self.n, self.rules.layout.num_pursuers, self.device) if self.perception == 'mid360' else None
         self.flight_mode = self.rules.flight_mode
         simulation=self.rules.settings['simulation']
@@ -172,7 +172,7 @@ class ParallelEnv:
         self.return_sum[ids] = 0.
         self.disabled[ids] = False
         if self.mid360 is not None:
-            self.mid360.reset(ids, self.state(), self.disabled[:, 1:], self.rules.buildings, self._lidar_cylinders())
+            self.mid360.reset(ids, self.state(), self.disabled[:, 1:], self._lidar_cylinders())
         self.sync_visuals()
 
     def nudge_starts(self, ids, noise: float = 1.5):
@@ -191,7 +191,7 @@ class ParallelEnv:
         self.drone.set_velocities(self.rules.initial_velocity[ids], env_indices=ids)
         self.tensor_sim.update_articulations_kinematic()
         if self.mid360 is not None:
-            self.mid360.reset(ids, self.state(), self.disabled[:, 1:], self.rules.buildings, self._lidar_cylinders())
+            self.mid360.reset(ids, self.state(), self.disabled[:, 1:], self._lidar_cylinders())
         if self.profile_reset: torch.cuda.synchronize()
         physical_done = time.perf_counter()
         obs = self.observe()
@@ -316,7 +316,7 @@ class ParallelEnv:
         raw = self.state()
         current = self.apply_altitude_constraint(raw_state=raw) if lock_altitude else self._keep_flight_band(raw)
         if self.mid360 is not None and not lock_altitude:
-            self.mid360.advance(current, self.disabled[:, 1:], float(self.rules.settings['simulation']['dt']), self.rules.buildings, self._lidar_cylinders())
+            self.mid360.advance(current, self.disabled[:, 1:], float(self.rules.settings['simulation']['dt']), self._lidar_cylinders())
         if self.visualize or not self.rules.settings['simulation']['headless']: self.sim.render()
         reward, term, trunc, info = self.rules.reward_done(
             current, previous_distance, self.max_steps, state, previous_bg, diagnostic_state=raw, active=~self.disabled

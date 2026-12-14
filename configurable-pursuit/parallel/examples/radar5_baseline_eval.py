@@ -291,7 +291,7 @@ def main():
             "goal": "evader inside the 3D goal ball and no failure",
             "evader": "goal_avoid at the three reinforcement-learning AEG levels",
             "levels_m_s": {"medium": [1.46, 0.84], "hard": [1.52, 0.88], "severe": [1.72, 1.00]},
-            "spawn": "handoff triangle on the goal side of the evader, 8-10 m, initially visible; cylinders replace the five buildings" if args.formation == "one_side" else "peg stratified",
+            "spawn": "handoff triangle on the goal side of the evader, 8-10 m, initially visible among cylinders" if args.formation == "one_side" else "peg stratified",
             "visibility": "team_visibility_ratio is the fraction of steps in which at least one living pursuer has geometric line of sight; uav_visibility_ratio is the fraction of living pursuer-steps with line of sight. Cylinders occlude.",
             "teacher_metrics": {
                 "safety_completion_rate": "capture without a pursuer obstacle hit, pursuer-pursuer contact, boundary hit, or physical failure. Capture contact itself is not a violation. This is the teacher-selection score; capture_rate is the old success definition.",

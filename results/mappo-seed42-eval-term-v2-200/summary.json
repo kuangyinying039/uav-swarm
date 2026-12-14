@@ -1,0 +1,132 @@
+{
+  "episodes": 200,
+  "seed_start": 4000000,
+  "env_width": 100,
+  "decision_dt": 0.2,
+  "max_decision_steps": 320,
+  "max_episode_steps": 3200,
+  "capture_step": "one 0.2 s decision; mean_capture_steps counts decisions until capture",
+  "flight_mode": "free_3d",
+  "capture": "3D swept contact between the evader and any living pursuer",
+  "goal": "evader inside the 3D goal ball and no failure (escape success)",
+  "termination": "evader obstacle/boundary/physical failure, capture, all pursuers crashed, goal, or timeout; single pursuer crash only disables that craft",
+  "evader_collisions": "episodes ending because the evader hit a static or dynamic obstacle",
+  "collision_rate": "evader_collisions / episodes (evader terminal obstacle collisions only)",
+  "pursuer_obstacle_collision_rate": "fraction of episodes in which any pursuer touched an obstacle while the episode was still open",
+  "peer_collision_rate": "fraction of episodes in which two pursuers touched while open",
+  "all_pursuers_crashed": "episodes ending because every pursuer was disabled",
+  "evader": "goal_avoid at the three AEG levels",
+  "levels_m_s": {
+    "medium": [
+      1.46,
+      0.84
+    ],
+    "hard": [
+      1.52,
+      0.88
+    ],
+    "severe": [
+      1.72,
+      1.0
+    ]
+  },
+  "spawn": "handoff triangle on the goal side of the evader, 8-10 m, initially visible",
+  "perception": "mid360",
+  "formation": "one_side",
+  "control": "learner/teacher intent then shared brake half-space shield",
+  "checkpoints": {
+    "mappo": "/srv/data/projects/kyy/xieton/repro/results/mappo-bc-rl-seed42/mappo_eval.pt"
+  },
+  "methods": [
+    "mappo"
+  ],
+  "levels": {
+    "medium": {
+      "horizontal_m_s": 1.46,
+      "vertical_m_s": 0.84,
+      "methods": {
+        "mappo": {
+          "episodes": 200,
+          "captures": 150,
+          "capture_rate": 0.75,
+          "goals": 36,
+          "goal_rate": 0.18,
+          "timeouts": 10,
+          "timeout_rate": 0.05,
+          "out_of_bounds": 1,
+          "static_collisions": 0,
+          "dynamic_collisions": 3,
+          "evader_collisions": 3,
+          "collision_rate": 0.015,
+          "physical_failures": 0,
+          "all_pursuers_crashed": 0,
+          "safety_completions": 141,
+          "safety_completion_rate": 0.705,
+          "mean_capture_steps": 58.02,
+          "mean_capture_seconds": 11.507866331736247,
+          "pursuer_obstacle_collision_rate": 0.105,
+          "peer_collision_rate": 0.0,
+          "seconds": 154.44778490066528
+        }
+      }
+    },
+    "hard": {
+      "horizontal_m_s": 1.52,
+      "vertical_m_s": 0.88,
+      "methods": {
+        "mappo": {
+          "episodes": 200,
+          "captures": 158,
+          "capture_rate": 0.79,
+          "goals": 9,
+          "goal_rate": 0.045,
+          "timeouts": 25,
+          "timeout_rate": 0.125,
+          "out_of_bounds": 3,
+          "static_collisions": 0,
+          "dynamic_collisions": 5,
+          "evader_collisions": 5,
+          "collision_rate": 0.025,
+          "physical_failures": 0,
+          "all_pursuers_crashed": 0,
+          "safety_completions": 144,
+          "safety_completion_rate": 0.72,
+          "mean_capture_steps": 58.5949349705177,
+          "mean_capture_seconds": 11.630126180528086,
+          "pursuer_obstacle_collision_rate": 0.12,
+          "peer_collision_rate": 0.005,
+          "seconds": 177.51057267189026
+        }
+      }
+    },
+    "severe": {
+      "horizontal_m_s": 1.72,
+      "vertical_m_s": 1.0,
+      "methods": {
+        "mappo": {
+          "episodes": 200,
+          "captures": 124,
+          "capture_rate": 0.62,
+          "goals": 40,
+          "goal_rate": 0.2,
+          "timeouts": 32,
+          "timeout_rate": 0.16,
+          "out_of_bounds": 1,
+          "static_collisions": 1,
+          "dynamic_collisions": 2,
+          "evader_collisions": 3,
+          "collision_rate": 0.015,
+          "physical_failures": 0,
+          "all_pursuers_crashed": 0,
+          "safety_completions": 109,
+          "safety_completion_rate": 0.545,
+          "mean_capture_steps": 57.717742673812374,
+          "mean_capture_seconds": 11.450967542586788,
+          "pursuer_obstacle_collision_rate": 0.19,
+          "peer_collision_rate": 0.0,
+          "seconds": 173.0076606273651
+        }
+      }
+    }
+  }
+}

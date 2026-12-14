@@ -1,0 +1,30 @@
+{
+  "episodes": 4096,
+  "captures": 2745,
+  "capture_rate": 0.670166015625,
+  "static_collisions": 10,
+  "dynamic_collisions": 35,
+  "collision_rate": 0.010986328125,
+  "out_of_bounds": 16,
+  "physical_failures": 0,
+  "goals": 682,
+  "timeouts": 607,
+  "ongoing": 0,
+  "teacher": "none",
+  "perception": "mid360",
+  "dagger": false,
+  "teacher_eval": null,
+  "control": "learner mean action, no teacher in the action, safety shield on",
+  "eval_evader_level": "medium",
+  "checkpoint": "mappo_eval.pt",
+  "selection": "best confirmed",
+  "best_capture": 0.693359375,
+  "matched": false,
+  "ablation": {
+    "encoder": "hetero",
+    "epn": true,
+    "aeg": true,
+    "safety": true,
+    "from_bc": "/srv/data/projects/kyy/xieton/repro/results/bc-apf-300/bc_apf.pt"
+  }
+}

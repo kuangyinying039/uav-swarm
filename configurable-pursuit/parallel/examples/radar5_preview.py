@@ -22,29 +22,6 @@ from parallel.examples.radar5_guidance import PursuerGuidance, evader_command
 from parallel.training.mappo import _radar5_settings
 
 
-def draw_buildings(env) -> None:
-    """把这一局的五栋棱柱画成方块。不参与物理碰撞。"""
-    from pxr import Gf, Sdf, UsdGeom, UsdShade
-
-    base = env.unwrapped
-    stage = base.stage
-    offset = base.offsets[0].detach().cpu().tolist()
-    material = UsdShade.Material.Define(stage, "/World/DemoMaterials/Buildings")
-    shader = UsdShade.Shader.Define(stage, "/World/DemoMaterials/Buildings/Shader")
-    shader.CreateIdAttr("UsdPreviewSurface")
-    shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.55, 0.58, 0.62))
-    shader.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.22, 0.24, 0.28))
-    shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(1.0)
-    material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
-    for index, building in enumerate(base.rules.buildings[0].detach().cpu().tolist()):
-        x0, y0, x1, y1, height = building
-        cube = UsdGeom.Cube.Define(stage, f"/World/envs/env_0/Buildings/B{index}")
-        cube.CreateSizeAttr(1.0)
-        cube.AddTranslateOp().Set(Gf.Vec3d(offset[0] + (x0 + x1) / 2, offset[1] + (y0 + y1) / 2, offset[2] + height / 2))
-        cube.AddScaleOp().Set(Gf.Vec3d(x1 - x0, y1 - y0, height))
-        UsdShade.MaterialBindingAPI.Apply(cube.GetPrim()).Bind(material)
-
-
 OUTCOME_NAMES = (
     "ongoing",
     "captured",
@@ -122,7 +99,6 @@ def main():
             formation=None if args.formation == "stratified" else args.formation,
         )
         env.visualize = False
-        draw_buildings(env)
         print("[preview] camera", flush=True)
         camera = DemoCamera(env, visuals)
         app.reset_render_settings()

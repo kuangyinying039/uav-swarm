@@ -1,0 +1,4 @@
+level,method,episodes,captures,capture_rate,goals,goal_rate,timeouts,timeout_rate,static_collisions,dynamic_collisions,evader_collisions,collision_rate,pursuer_obstacle_collision_rate,peer_collision_rate,mean_capture_steps,mean_capture_seconds,out_of_bounds,physical_failures,all_pursuers_crashed,safety_completion_rate,seconds
+medium,mappo,200,142,0.71,31,0.155,26,0.13,0,1,1,0.005,0.14,0.015,64.99295675250846,12.905492258743502,0,0,0,0.645,240.15725541114807
+hard,mappo,200,135,0.675,36,0.18,24,0.12,0,4,4,0.02,0.165,0.0,59.800000508626304,11.869629181755913,0,0,1,0.635,222.33248925209045
+severe,mappo,200,138,0.69,19,0.095,35,0.175,2,2,4,0.02,0.17,0.0,69.16666804880336,13.74115919030231,4,0,0,0.635,214.7459418773651

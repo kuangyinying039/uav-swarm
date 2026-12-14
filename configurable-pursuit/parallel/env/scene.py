@@ -54,8 +54,8 @@ def validate_pursuer_spawn(q):
 
 class Scene:
     def __init__(self,seeds,config,pursuer_spawn,*,device,dtype,reset_motion,target_height=None,formation=None):
-        if formation not in (None,'one_side_triangle','one_side'):
-            raise ValueError('formation must be one_side, one_side_triangle or omitted')
+        if formation not in (None,'one_side'):
+            raise ValueError('formation must be one_side or omitted')
         self.formation=formation
         self.config=copy.deepcopy(config);self.pursuer_spawn=copy.deepcopy(pursuer_spawn)
         validate_scene(self.config);validate_pursuer_spawn(self.pursuer_spawn)
@@ -116,25 +116,6 @@ class Scene:
         o=self.initial[i]['dynamic_obstacles'][j]
         return self._target(self.generators[i],np.array([o['origin_x'],o['origin_y']]),False)
 
-    def _one_side_triangle(self,rng,start,static,objects,q):
-        """三架追捕机改到目标同一侧的三角形上，开局速度为零，机头朝向目标。"""
-        if q['count']!=3:
-            raise ValueError('one_side_triangle requires exactly 3 pursuers')
-        from parallel.env.mid360 import one_side_triangle
-        buildings=[(b['x0'],b['y0'],b['x1'],b['y1'],b['height']) for b in static]
-        bounds=(self.config['bounds']['half_extent_x'],self.config['bounds']['half_extent_y'])
-        target=np.array([start[0],start[1],self.target_height],dtype=float)
-        positions,yaws=one_side_triangle(rng,target,buildings,bounds)
-        placed=[]
-        for point,yaw in zip(positions,yaws):
-            placed.append(dict(x=float(point[0]),y=float(point[1]),z=float(point[2]),
-                origin_x=float(point[0]),origin_y=float(point[1]),radius=float(q['radius']),
-                speed=float(q['speed_max']),heading=float(yaw),vx=0.,vy=0.,angular_velocity=0.,
-                goal_x=float(point[0]),goal_y=float(point[1]),is_pursuer=True,pursuer_mode=0,
-                pursuer_ever_detected=False,pursuer_detected=False,pursuer_search_steps_remaining=0,
-                last_seen_x=0.,last_seen_y=0.))
-        return placed
-
     def sample_pursuer_goal(self,i,j):
         if not 0<=j<self.layout.num_pursuers: raise IndexError('Pursuer index out of range')
         o=self.initial[i]['dynamic_obstacles'][self.layout.num_dynamic+j]
@@ -177,33 +158,11 @@ class Scene:
         forward=(goal-start)/np.linalg.norm(goal-start);left=np.array([-forward[1],forward[0]])
         anchors=(start,goal);occupied=[];static=[];objects=[]
         s=c['static_obstacles'];bounds=np.array([c['bounds']['half_extent_x'],c['bounds']['half_extent_y']])
-        buildings=[]
-        triangle=None
-        if self.formation=='one_side_triangle':
-            from parallel.env.buildings import sample_buildings
-            last_error=None
-            for _attempt in range(16):
-                buildings=[]
-                for x0,y0,x1,y1,height in sample_buildings(rng,start,goal,(float(bounds[0]),float(bounds[1]))):
-                    buildings.append(dict(x0=x0,y0=y0,x1=x1,y1=y1,height=height))
-                try:
-                    triangle=self._one_side_triangle(rng,start,buildings,[],self.pursuer_spawn)
-                    break
-                except RuntimeError as exc:
-                    last_error=exc
-                    triangle=None
-            if triangle is None:
-                raise RuntimeError('Unable to place five buildings and a visible one-side triangle') from last_error
-            static.extend(buildings)
-        else:
-            for j in range(s['count']):
-                radius=rng.uniform(s['radius_min'],s['radius_max']);extent=np.minimum(s['region_half_extent'],bounds-radius)
-                xy=self._place(rng,radius,-extent,extent,anchors,radius+c['evader_radius']+s['start_goal_clearance'],occupied,s['spacing_margin'],f'static obstacle {j}')
-                occupied.append((*xy,radius));static.append(dict(x=float(xy[0]),y=float(xy[1]),radius=float(radius)))
+        for j in range(s['count']):
+            radius=rng.uniform(s['radius_min'],s['radius_max']);extent=np.minimum(s['region_half_extent'],bounds-radius)
+            xy=self._place(rng,radius,-extent,extent,anchors,radius+c['evader_radius']+s['start_goal_clearance'],occupied,s['spacing_margin'],f'static obstacle {j}')
+            occupied.append((*xy,radius));static.append(dict(x=float(xy[0]),y=float(xy[1]),radius=float(radius)))
         for pursuer,q in ((False,c['dynamic_obstacles']),(True,self.pursuer_spawn)):
-            if pursuer and self.formation=='one_side_triangle':
-                objects.extend(triangle)
-                continue
             if pursuer and self.formation=='one_side':
                 columns=[(o['x'],o['y'],o['radius']) for o in static if 'radius' in o]
                 columns.extend((o['x'],o['y'],o['radius']) for o in objects)
@@ -243,7 +202,7 @@ class Scene:
                     pursuer_ever_detected=False,pursuer_detected=False,pursuer_search_steps_remaining=0,last_seen_x=0.,last_seen_y=0.))
         forward=(goal-start)/np.linalg.norm(goal-start);left=np.array([-forward[1],forward[0]])
         return dict(schema_version=1,start=start.tolist(),goal=goal.tolist(),frame_x=forward.tolist(),frame_y=left.tolist(),
-            static_obstacles=[o for o in static if 'radius' in o],buildings=buildings,dynamic_obstacles=objects,
+            static_obstacles=[o for o in static if 'radius' in o],dynamic_obstacles=objects,
             robot_state=dict(x=float(start[0]),y=float(start[1]),heading=math.atan2(forward[1],forward[0]),vx=0.,vy=0.,angular_velocity=0.),
             rng_state=copy.deepcopy(rng.bit_generator.state))
 
@@ -272,13 +231,6 @@ class Scene:
             value = torch.zeros(len(states), 0, 3, device=self.device, dtype=self.dtype)
         if ids is None: self.static = value
         else: self.static[ids] = value
-        blocks=[s.get('buildings',[]) for s in states]
-        if blocks[0]:
-            value = self.tensor([[[b['x0'], b['y0'], b['x1'], b['y1'], b['height']] for b in row] for row in blocks])
-        else:
-            value = torch.zeros(len(states), 0, 5, device=self.device, dtype=self.dtype)
-        if ids is None: self.buildings = value
-        else: self.buildings[ids] = value
         value = self.tensor([s['goal'] for s in states])
         if ids is None: self.goal = value
         else: self.goal[ids] = value

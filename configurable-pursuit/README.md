@@ -36,10 +36,11 @@ source ./activate.sh
 | `parallel/training/` | hetero、EPN、AEG、MAPPO、MATD3 |
 | `parallel/examples/` | 自检、演示、BC、规则基线、终评 |
 | `parallel/tools/` | 策略导出（TorchScript）等 |
-| `ros2_bridge/` | 单机 PX4 Offboard 准备（Isaac-free） |
+| `ros2_bridge/` | 单机 PX4 Offboard + Gazebo 楼宇世界 / 场景发布 |
 | `parallel/strategies/` | 规则追捕策略 |
 
-Sim2Real（320 决策步 / 单机）说明见仓库 [`docs/SIM2REAL_SINGLE_UAV.md`](../docs/SIM2REAL_SINGLE_UAV.md)。
+Sim2Real（320 决策步 / 单机）说明见仓库 [`docs/SIM2REAL_SINGLE_UAV.md`](../docs/SIM2REAL_SINGLE_UAV.md)。  
+完整 4 机策略仿真路径见 [`docs/FULL_STACK_SIM_PATH.md`](../docs/FULL_STACK_SIM_PATH.md)（主路径为 Isaac）。
 
 ## 配置要点
 

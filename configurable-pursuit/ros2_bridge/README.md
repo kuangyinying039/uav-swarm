@@ -12,6 +12,15 @@ This package is intentionally light and does **not** import Isaac Sim. Core logi
 | `policy_loop.py` | 0.2 s decision hold + velocity shield |
 | `policy_offboard_node.py` | ROS2 node wiring FSM + policy |
 | `fake_target_node.py` | Fake `/sage/target_track` (+ optional obstacles) |
+| `scene_publisher_node.py` | Layout-driven target + cylinder obstacles + peer slots |
+| `multi_policy_offboard_node.py` | 3× pursuer Offboard under `/px4_N/...` namespaces |
+| `evader_odom_bridge.py` | Real `px4_0` x500 → `/sage/target_track` |
+| `scripts/run_multi_sitl_all.sh` | One-shot 4-UAV + sage_cylinders + optional QGC |
+| `gazebo/sage_cylinders.sdf` | Gazebo world: 16 static + 3 dynamic cylinders |
+| `gazebo/sage_cylinders.json` | Fixed layout / spawns / shield cylinders |
+| `scripts/run_isaac_full_policy.sh` | Isaac 3v1+obstacles MAPPO smoke |
+| `scripts/launch_gz_sage_world.sh` | Start `sage_cylinders` world |
+| `scripts/launch_px4_multi_sitl.sh` | Multi-vehicle PX4 SITL notes/skeleton |
 | `frames.py` | ENU ↔ NED |
 | `scripts/sitl_preflight_check.sh` | Workstation preflight |
 

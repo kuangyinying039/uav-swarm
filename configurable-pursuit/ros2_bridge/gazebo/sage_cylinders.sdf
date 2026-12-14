@@ -1,0 +1,201 @@
+<?xml version="1.0" ?>
+<!-- SAGE cylinder arena: 16 static + 3 dynamic (visual). Matches environment.json scene. -->
+<sdf version="1.9">
+  <world name="sage_cylinders">
+    <physics name="1ms" type="ignored"><max_step_size>0.001</max_step_size><real_time_factor>1.0</real_time_factor></physics>
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-contact-system" name="gz::sim::systems::Contact"/>
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
+    <plugin filename="gz-sim-navsat-system" name="gz::sim::systems::NavSat"/>
+    <plugin filename="gz-sim-magnetometer-system" name="gz::sim::systems::Magnetometer"/>
+    <plugin filename="gz-sim-air-pressure-system" name="gz::sim::systems::AirPressure"/>
+    <scene><grid>true</grid><ambient>0.45 0.45 0.5 1</ambient><background>0.55 0.65 0.8 1</background><shadows>true</shadows></scene>
+    <gui fullscreen="0"><camera name="user_camera"><pose>32 -34 42 0 1.05 2.356</pose></camera></gui>
+    <light type="directional" name="sunUTC"><cast_shadows>true</cast_shadows><pose>0 0 50 0 0 0</pose>
+      <diffuse>1 0.98 0.9 1</diffuse><direction>0.35 0.25 -0.9</direction><intensity>1.2</intensity></light>
+    <spherical_coordinates><surface_model>EARTH_WGS84</surface_model><world_frame_orientation>ENU</world_frame_orientation>
+      <latitude_deg>47.397742</latitude_deg><longitude_deg>8.545594</longitude_deg><elevation>488.0</elevation></spherical_coordinates>
+    <model name="ground_plane"><static>true</static><link name="link">
+      <collision name="c"><geometry><plane><normal>0 0 1</normal><size>60 60</size></plane></geometry></collision>
+      <visual name="v"><geometry><plane><normal>0 0 1</normal><size>60 60</size></plane></geometry>
+        <material><ambient>0.25 0.32 0.25 1</ambient><diffuse>0.35 0.45 0.32 1</diffuse></material></visual>
+    </link></model>
+    <model name="arena_mark"><static>true</static><link name="link"><visual name="v"><pose>0 0 0.01 0 0 0</pose>
+      <geometry><box><size>21.0 26.0 0.02</size></box></geometry>
+      <material><ambient>0.2 0.35 0.2 1</ambient><diffuse>0.25 0.45 0.25 1</diffuse></material>
+    </visual></link></model>
+    <model name="static_0">
+      <static>true</static>
+      <pose>-0.9081221067944529 -3.9199571479533297 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.5207138671755536</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.5207138671755536</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_1">
+      <static>true</static>
+      <pose>-7.207840009820141 -8.465481908483667 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.437389602553099</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.437389602553099</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_2">
+      <static>true</static>
+      <pose>0.16738468252941274 -2.179191325470624 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.44583905743397767</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.44583905743397767</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_3">
+      <static>true</static>
+      <pose>1.7697172861495112 5.271498463833428 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.331700925077402</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.331700925077402</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_4">
+      <static>true</static>
+      <pose>-7.547126427346848 3.8883373481940424 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.3972153248201317</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.3972153248201317</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_5">
+      <static>true</static>
+      <pose>-5.24638526512695 7.688601594898021 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.4222234417699861</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.4222234417699861</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_6">
+      <static>true</static>
+      <pose>7.315917946509554 -3.661745033422667 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.35545598773850084</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.35545598773850084</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_7">
+      <static>true</static>
+      <pose>-3.035493220317509 4.348011435932307 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.2804096509524098</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.2804096509524098</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_8">
+      <static>true</static>
+      <pose>-8.957006864767207 -6.005393307348781 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.4199062793624821</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.4199062793624821</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_9">
+      <static>true</static>
+      <pose>4.895395328886449 -5.808364715467649 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.30860147888120804</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.30860147888120804</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_10">
+      <static>true</static>
+      <pose>5.755934649176279 -5.295204116028682 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.3808306603874896</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.3808306603874896</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_11">
+      <static>true</static>
+      <pose>-2.378090663195513 8.10649948948068 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.33466060722549656</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.33466060722549656</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_12">
+      <static>true</static>
+      <pose>5.360102131511841 7.993085320538299 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.3872234343748786</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.3872234343748786</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_13">
+      <static>true</static>
+      <pose>4.439278804184097 7.5453505258734275 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.38418416341356837</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.38418416341356837</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_14">
+      <static>true</static>
+      <pose>8.412822511060568 3.218157850569856 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.36951555502861677</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.36951555502861677</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="static_15">
+      <static>true</static>
+      <pose>-5.09393159461736 -9.789589959643855 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.47267650155999785</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.47267650155999785</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.55 0.5 0.45 1</ambient><diffuse>0.75 0.65 0.5 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="dynamic_0">
+      <static>true</static>
+      <pose>-6.398910719912749 -7.150773712178939 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.125</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.125</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.2 0.35 0.7 1</ambient><diffuse>0.25 0.45 0.95 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="dynamic_1">
+      <static>true</static>
+      <pose>-1.116957881237493 5.744932807472852 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.125</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.125</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.2 0.35 0.7 1</ambient><diffuse>0.25 0.45 0.95 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="dynamic_2">
+      <static>true</static>
+      <pose>6.328467246280816 -0.6725960980772339 1.75 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.375</radius><length>3.5</length></cylinder></geometry></collision>
+        <visual name="v"><geometry><cylinder><radius>0.375</radius><length>3.5</length></cylinder></geometry>
+          <material><ambient>0.2 0.35 0.7 1</ambient><diffuse>0.25 0.45 0.95 1</diffuse></material></visual>
+      </link>
+    </model>
+  </world>
+</sdf>

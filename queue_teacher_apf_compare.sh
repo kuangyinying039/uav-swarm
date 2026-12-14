@@ -165,18 +165,9 @@ run_matd3() {
   done
 }
 
-MAPPO_COMMON=(
-  -m parallel.training.mappo
-  --num-envs 128
-  --rl-steps 5000000
-  --confirm-episodes 1024
-  --final-episodes 4096
-  --perception mid360
-  --scene full
-  --teacher none
-  --seed 41
-  --ablation full
-)
+# Keep MAPPO args in one assignment so a mid-run edit cannot leave a bare
+# "ning.mappo" (broken wrap of parallel.training.mappo) on its own line.
+MAPPO_COMMON=(-m parallel.training.mappo --num-envs 128 --rl-steps 5000000 --confirm-episodes 1024 --final-episodes 4096 --perception mid360 --scene full --teacher none --seed 41 --ablation full)
 
 [[ -f "$BC_ORCA" ]] || { echo "missing ORCA BC $BC_ORCA"; exit 1; }
 [[ -f "$MAPPO_ORCA/mappo_eval.pt" ]] || { echo "missing ORCA MAPPO $MAPPO_ORCA/mappo_eval.pt"; exit 1; }
@@ -207,6 +198,7 @@ run_mappo mappo-apf "$MAPPO_APF" \
 run_matd3 matd3-apf "$MATD3_APF" "$BC_APF"
 
 # 3) Side-by-side teacher comparison on the same seeds/levels
+echo "[teacher-apf $(date -Iseconds)] enter teacher-compare stage"
 if teacher_compare_complete; then
   echo "[teacher-apf $(date -Iseconds)] SKIP teacher-compare"
 else

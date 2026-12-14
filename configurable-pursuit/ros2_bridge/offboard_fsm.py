@@ -120,10 +120,26 @@ class OffboardFSM:
         if self.phase in (OffboardPhase.RUN_POLICY, OffboardPhase.TAKEOFF):
             self.phase = OffboardPhase.HOLD
 
-    def request_land(self) -> None:
-        if self.phase not in (OffboardPhase.IDLE, OffboardPhase.DISARM):
+    def request_land(self, *, permanent: bool = False, force_disarm: bool = False) -> None:
+        """Land; if permanent, clear auto-start so DISARM→IDLE does not re-arm.
+
+        force_disarm: skip soft descent and cut motors immediately. Use after a
+        logical capture / Gazebo body clash so the craft stops looking 'alive'
+        while the physics engine is still bouncing the rigid body.
+        """
+        if permanent:
+            self._auto_start = False
+        if force_disarm:
+            if self.phase not in (OffboardPhase.IDLE, OffboardPhase.FAULT):
+                self.phase = OffboardPhase.DISARM
+                self._last_cmd_s = -1.0e9
+            return
+        if self.phase not in (OffboardPhase.IDLE, OffboardPhase.DISARM, OffboardPhase.FAULT):
             self.phase = OffboardPhase.LAND
             self._last_cmd_s = -1.0e9
+        elif permanent and self.phase == OffboardPhase.DISARM:
+            # Stay parked after disarm; do not bounce through IDLE→PRESTREAM.
+            pass
 
     def request_abort(self, reason: str = "operator_abort") -> None:
         self._fault_reason = reason

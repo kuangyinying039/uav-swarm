@@ -1,0 +1,132 @@
+{
+  "episodes": 200,
+  "seed_start": 4000000,
+  "env_width": 100,
+  "decision_dt": 0.2,
+  "max_decision_steps": 320,
+  "max_episode_steps": 3200,
+  "capture_step": "one 0.2 s decision; mean_capture_steps counts decisions until capture",
+  "flight_mode": "free_3d",
+  "capture": "3D swept contact between the evader and any living pursuer",
+  "goal": "evader inside the 3D goal ball and no failure (escape success)",
+  "termination": "evader obstacle/boundary/physical failure, capture, all pursuers crashed, goal, or timeout; single pursuer crash only disables that craft",
+  "evader_collisions": "episodes ending because the evader hit a static or dynamic obstacle",
+  "collision_rate": "evader_collisions / episodes (evader terminal obstacle collisions only)",
+  "pursuer_obstacle_collision_rate": "fraction of episodes in which any pursuer touched an obstacle while the episode was still open",
+  "peer_collision_rate": "fraction of episodes in which two pursuers touched while open",
+  "all_pursuers_crashed": "episodes ending because every pursuer was disabled",
+  "evader": "goal_avoid at the three AEG levels",
+  "levels_m_s": {
+    "medium": [
+      1.46,
+      0.84
+    ],
+    "hard": [
+      1.52,
+      0.88
+    ],
+    "severe": [
+      1.72,
+      1.0
+    ]
+  },
+  "spawn": "handoff triangle on the goal side of the evader, 8-10 m, initially visible",
+  "perception": "mid360",
+  "formation": "one_side",
+  "control": "learner/teacher intent then shared brake half-space shield",
+  "checkpoints": {
+    "bc_orca": "/srv/data/projects/kyy/xieton/repro/results/bc-orca-300/bc_orca.pt"
+  },
+  "methods": [
+    "bc_orca"
+  ],
+  "levels": {
+    "medium": {
+      "horizontal_m_s": 1.46,
+      "vertical_m_s": 0.84,
+      "methods": {
+        "bc_orca": {
+          "episodes": 200,
+          "captures": 134,
+          "capture_rate": 0.67,
+          "goals": 30,
+          "goal_rate": 0.15,
+          "timeouts": 34,
+          "timeout_rate": 0.17,
+          "out_of_bounds": 0,
+          "static_collisions": 0,
+          "dynamic_collisions": 2,
+          "evader_collisions": 2,
+          "collision_rate": 0.01,
+          "physical_failures": 0,
+          "all_pursuers_crashed": 0,
+          "safety_completions": 121,
+          "safety_completion_rate": 0.605,
+          "mean_capture_steps": 61.477612224977406,
+          "mean_capture_seconds": 12.201492252634532,
+          "pursuer_obstacle_collision_rate": 0.175,
+          "peer_collision_rate": 0.0,
+          "seconds": 242.35710525512695
+        }
+      }
+    },
+    "hard": {
+      "horizontal_m_s": 1.52,
+      "vertical_m_s": 0.88,
+      "methods": {
+        "bc_orca": {
+          "episodes": 200,
+          "captures": 132,
+          "capture_rate": 0.66,
+          "goals": 27,
+          "goal_rate": 0.135,
+          "timeouts": 34,
+          "timeout_rate": 0.17,
+          "out_of_bounds": 2,
+          "static_collisions": 1,
+          "dynamic_collisions": 4,
+          "evader_collisions": 5,
+          "collision_rate": 0.025,
+          "physical_failures": 0,
+          "all_pursuers_crashed": 0,
+          "safety_completions": 124,
+          "safety_completion_rate": 0.62,
+          "mean_capture_steps": 71.08333295764345,
+          "mean_capture_seconds": 14.120908477089621,
+          "pursuer_obstacle_collision_rate": 0.145,
+          "peer_collision_rate": 0.01,
+          "seconds": 224.55445671081543
+        }
+      }
+    },
+    "severe": {
+      "horizontal_m_s": 1.72,
+      "vertical_m_s": 1.0,
+      "methods": {
+        "bc_orca": {
+          "episodes": 200,
+          "captures": 95,
+          "capture_rate": 0.475,
+          "goals": 85,
+          "goal_rate": 0.425,
+          "timeouts": 12,
+          "timeout_rate": 0.06,
+          "out_of_bounds": 5,
+          "static_collisions": 0,
+          "dynamic_collisions": 3,
+          "evader_collisions": 3,
+          "collision_rate": 0.015,
+          "physical_failures": 0,
+          "all_pursuers_crashed": 0,
+          "safety_completions": 85,
+          "safety_completion_rate": 0.425,
+          "mean_capture_steps": 70.50526215402704,
+          "mean_capture_seconds": 14.01157804790296,
+          "pursuer_obstacle_collision_rate": 0.17,
+          "peer_collision_rate": 0.0,
+          "seconds": 180.75081372261047
+        }
+      }
+    }
+  }
+}

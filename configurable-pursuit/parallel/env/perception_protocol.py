@@ -50,9 +50,42 @@ class ObstacleSlot:
     valid: bool
 
 
+@dataclass(frozen=True)
+class PeerSlot:
+    """One teammate node. relative_xyz = peer_world - ego_world (matches hetero._peers)."""
+
+    relative_xyz: torch.Tensor  # [3] meters before scale
+    velocity_xyz: torch.Tensor  # [3] world-frame peer velocity
+    alive: bool = True
+
+
 def empty_peer_block(batch: int, device, dtype) -> torch.Tensor:
     """Two invalid peer nodes (alive flag 0), width 2 * PEER_DIM."""
     return torch.zeros(batch, (N_PURSUERS_TRAINED - 1) * PEER_DIM, device=device, dtype=dtype)
+
+
+def pack_peer_slots(peers: list[PeerSlot], batch: int, device, dtype) -> torch.Tensor:
+    """Pack up to N_PURSUERS_TRAINED-1 peers, nearest-first by horizontal distance."""
+    if batch != 1:
+        raise ValueError("list[PeerSlot] packing currently supports batch=1")
+    n_slots = N_PURSUERS_TRAINED - 1
+    block = torch.zeros(batch, n_slots, PEER_DIM, device=device, dtype=dtype)
+    ranked: list[tuple[float, PeerSlot]] = []
+    for peer in peers:
+        if not peer.alive:
+            continue
+        rel = peer.relative_xyz.to(device=device, dtype=dtype).reshape(3)
+        ranked.append((float(torch.linalg.vector_norm(rel[:2])), peer))
+    ranked.sort(key=lambda t: t[0])
+    pos_scale = torch.tensor(POS_SCALE, device=device, dtype=dtype)
+    own_scale = torch.tensor(OWN_SPEED_SCALE, device=device, dtype=dtype)
+    for index, (_, peer) in enumerate(ranked[:n_slots]):
+        rel = peer.relative_xyz.to(device=device, dtype=dtype).reshape(3)
+        vel = peer.velocity_xyz.to(device=device, dtype=dtype).reshape(3)
+        block[0, index, 0:3] = rel / pos_scale
+        block[0, index, 3:6] = vel / own_scale
+        block[0, index, 6] = 1.0
+    return block.reshape(batch, n_slots * PEER_DIM)
 
 
 def pack_obstacle_slots(slots: list[ObstacleSlot], batch: int, device, dtype) -> torch.Tensor:
@@ -82,11 +115,13 @@ def build_single_agent_obs(
     track: TargetTrack,
     obstacle_slots: list[ObstacleSlot] | torch.Tensor,
     role_index: int = 0,
+    peer_slots: list[PeerSlot] | torch.Tensor | None = None,
     device=None,
     dtype=None,
 ) -> torch.Tensor:
-    """Build one 64-D observation with invalid peer slots (sim2real single-UAV).
+    """Build one 64-D observation.
 
+    Peer slots default to invalid zeros (single-UAV). Pass `peer_slots` for multi-UAV.
     Returns shape [B, 64]. `role_index` selects which of the three one-hot role
     bits is set (training used three shared roles).
     """
@@ -133,7 +168,12 @@ def build_single_agent_obs(
 
     self_node = torch.cat((vel / own_scale, yaw / torch.pi, height / 12.0, alive_f, detected, identity), dim=-1)
     target_node = torch.cat((relative, tgt_vel_n, forecast, detected), dim=-1)
-    peer_node = empty_peer_block(batch, device, dtype)
+    if peer_slots is None:
+        peer_node = empty_peer_block(batch, device, dtype)
+    elif torch.is_tensor(peer_slots):
+        peer_node = peer_slots.reshape(batch, (N_PURSUERS_TRAINED - 1) * PEER_DIM).to(device=device, dtype=dtype)
+    else:
+        peer_node = pack_peer_slots(peer_slots, batch, device, dtype)
     if torch.is_tensor(obstacle_slots):
         obstacle_node = obstacle_slots.reshape(batch, K_OBSTACLES * OBSTACLE_DIM).to(device=device, dtype=dtype)
     else:
@@ -153,6 +193,7 @@ def build_single_agent_obs_from_ego(
     world_track: TargetTrack,
     obstacle_slots: list[ObstacleSlot] | torch.Tensor,
     role_index: int = 0,
+    peer_slots: list[PeerSlot] | torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Same as build_single_agent_obs but converts world target to ego-relative."""
     ego = ego_xyz.reshape(-1, 3)
@@ -178,6 +219,7 @@ def build_single_agent_obs_from_ego(
         track=track,
         obstacle_slots=obstacle_slots,
         role_index=role_index,
+        peer_slots=peer_slots,
     )
 
 
