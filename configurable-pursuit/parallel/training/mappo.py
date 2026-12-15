@@ -2,7 +2,7 @@
 
 The plant accepts the Radar5 command (vx, vy, vz, yaw_rate). One policy
 decision is held for 0.2 s. The evader uses goal_avoid plus vertical evasion.
-Capture is one living pursuer in 3D body contact. The shared reward weights
+Capture requires two living pursuers inside the configured capture radius. The shared reward weights
 approach and cooperative enclosure more heavily than separation or obstacles,
 then adds the capture bonus, a collision penalty, and a per-step time penalty.
 
