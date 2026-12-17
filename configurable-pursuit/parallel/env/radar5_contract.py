@@ -28,8 +28,6 @@ BRAKE_HORIZON = 0.4
 PEER_SLIDE = 0.5
 PEER_SLIDE_RANGE = 2.0
 COLLISION_RADIUS = 0.8
-# 采用有界的反比例接近势。相比 exp(-d/s)，远距离仍保留可学习梯度，
-# 同时在捕获半径附近保持平滑，避免策略只在最后阶段才获得有效信号。
 APPROACH_SCALE = 8.0
 APPROACH_WEIGHT = 4.0
 COOPERATIVE_WEIGHT = 3.0
@@ -42,8 +40,7 @@ TEAM_WEIGHT = 0.1
 CAPTURE_BONUS = 6.0
 TIME_PENALTY = 0.0
 COLLISION_PENALTY = 8.0
-# 距离进展项按一步的相对变化计算，避免绝对距离惩罚随场景初始距离漂移。
-DISTANCE_PROGRESS_WEIGHT = 0.5
+DISTANCE_COEF = 0.1
 DISTANCE_SCALE = 10.0
 
 
@@ -178,9 +175,7 @@ def team_potential(
     distance = pursuer_distance(state)
     if active is None:
         active = torch.ones_like(distance, dtype=torch.bool)
-    active = active.to(dtype=torch.bool)
-    gap = torch.clamp(distance - BODY_CONTACT, min=0.0)
-    approach = APPROACH_SCALE / (APPROACH_SCALE + gap)
+    approach = torch.exp(-torch.clamp(distance - BODY_CONTACT, min=0.0) / APPROACH_SCALE)
     approach_mean = _mean_active(approach, active)
     offset = state[:, 1:, :3] - state[:, :1, :3]
     direction = offset / distance.clamp_min(1e-6).unsqueeze(-1)
@@ -257,17 +252,11 @@ def decision_reward(
     new = torch.where(terminal, torch.zeros_like(new), new)
     reward = TEAM_WEIGHT * (GAMMA * new - old) - TIME_PENALTY
     distance = pursuer_distance(before)
-    next_distance = pursuer_distance(after)
     if active_before is None:
         mean_distance = distance.mean(-1)
-        next_mean_distance = next_distance.mean(-1)
     else:
-        if active_after is None:
-            active_after = active_before
         mean_distance = distance.masked_fill(~active_before, 0).sum(-1) / active_before.sum(-1).clamp_min(1)
-        next_mean_distance = next_distance.masked_fill(~active_after, 0).sum(-1) / active_after.sum(-1).clamp_min(1)
-    progress = (mean_distance - next_mean_distance) / DISTANCE_SCALE
-    reward = reward + DISTANCE_PROGRESS_WEIGHT * progress
+    reward = reward - DISTANCE_COEF * (mean_distance / DISTANCE_SCALE)
     reward = reward + CAPTURE_BONUS * captured.float()
     reward = reward - COLLISION_PENALTY * collision.float()
     return reward
