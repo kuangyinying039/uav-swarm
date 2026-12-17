@@ -208,7 +208,7 @@ def team_potential(
 
 
 def dual_capture(state: torch.Tensor, active: torch.Tensor | None = None) -> torch.Tensor:
-    """至少两架仍在飞行的追捕机进入捕获球。已经相碰失效的不计。"""
+    """未接入终局。论文捕获是任一存活追捕机的三维扫掠接触，见 task.detect_events。"""
     inside = pursuer_distance(state) <= CAPTURE_RADIUS
     if active is not None:
         inside = inside & active
